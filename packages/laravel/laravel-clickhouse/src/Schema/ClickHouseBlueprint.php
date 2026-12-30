@@ -8,8 +8,6 @@ use Illuminate\Support\Fluent;
 
 /**
  * @api
- *
- * @psalm-suppress PropertyNotSetInConstructor Laravel owns inherited blueprint state.
  */
 class ClickHouseBlueprint extends Blueprint
 {
