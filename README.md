@@ -1,89 +1,80 @@
-# ClickHouse PHP
+# ClickHouse for PHP
 
-Develop the native TCP client, the PDO driver and the Laravel integration in
-this repository. Each package keeps its own manifest, release artifacts and
-installation name.
+[![CI](https://github.com/lucasacoutinho/clickhouse-php/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lucasacoutinho/clickhouse-php/actions/workflows/ci.yml)
 
-| Package | Source and API documentation | Install |
-| --- | --- | --- |
-| Native | [native/ext-clickhouse](native/ext-clickhouse/README.md) | `pie install lucasacoutinho/ext-clickhouse` |
-| PDO | [native/ext-clickhouse-pdo](native/ext-clickhouse-pdo/README.md) | `pie install lucasacoutinho/ext-clickhouse-pdo` |
-| Laravel | [packages/laravel/laravel-clickhouse](packages/laravel/laravel-clickhouse/README.md) | `composer require lucasacoutinho/clickhouse-laravel` |
+The `clickhouse` extension wraps [clickhouse-cpp](https://github.com/ClickHouse/clickhouse-cpp),
+ClickHouse's native TCP client. The PDO driver and Laravel connection use
+the same extension.
 
-Install the native extension first. PDO uses its C++ headers and runtime.
-Laravel requires both PHP extensions. The commands above install published
-versions. The next coordinated version is **1.6.4**, with Laravel moving
-directly from 1.4.3.
+[Install](INSTALL.md) · [Native client](native/ext-clickhouse/README.md) · [PDO](native/ext-clickhouse-pdo/README.md) · [Laravel](packages/laravel/laravel-clickhouse/README.md)
 
-## Develop locally
+The examples connect to `127.0.0.1:9000` and need no sample tables.
 
-Use a full clone and initialize the pinned C++ client.
+## Native client
 
-```bash
-git submodule update --init --recursive
+Compute three percentiles in one pass over the numbers 0 through 999.
+ClickHouse returns an `Array(UInt64)` column, which the driver decodes
+as a PHP array.
+
+```php
+use ClickHouse\Driver\Client;
+use ClickHouse\Driver\ClientOptions;
+
+$client = new Client(new ClientOptions('127.0.0.1'));
+
+[$row] = $client->select(
+	'SELECT quantilesExact(0.50, 0.95, 0.99)(number) AS percentiles FROM numbers(1000)'
+);
+
+echo implode(', ', $row['percentiles']); // 500, 950, 990
 ```
 
-The driver tests need the PHP CLI and development tools (including
-`phpize`), a C++17 compiler, Make, pkg-config, OpenSSL development headers
-and a disposable ClickHouse server. Laravel also needs Composer 2 and a
-second ClickHouse server for cluster tests.
+For large results, [read one block at a time](native/ext-clickhouse/README.md#working-with-data)
+with `selectByBlock()`.
 
-The following commands use an isolated copy of committed source because
-`phpize` regenerates some tracked native build files. Run them from the
-repository root. Adjust the ports to match your test servers.
+## PDO
 
-```bash
-work=$(mktemp -d)
-git clone --recurse-submodules . "$work/clickhouse-php"
-cd "$work/clickhouse-php"
-export CLICKHOUSE_HOST=127.0.0.1 CLICKHOUSE_PORT=9000 CLICKHOUSE_PORT_2=9001
-bash tools/test-drivers.sh
+Bind the sample size as an integer and read the 95th percentile with
+`fetchColumn()`.
 
-export PHP_INI_SCAN_DIR=":$PWD/native/modules.d"
-cd packages/laravel/laravel-clickhouse
-composer install
-composer test:unit
-composer test:integration
+```php
+$pdo = new PDO('clickhouse:host=127.0.0.1;port=9000', 'default', '');
+
+$stmt = $pdo->prepare('SELECT quantileExact(0.95)(number) FROM numbers(:rows)');
+$stmt->bindValue(':rows', 1000, PDO::PARAM_INT);
+$stmt->execute();
+
+echo $stmt->fetchColumn(); // 950
 ```
 
-The test script compiles both extensions and writes a local PHP configuration.
-Use the same `PHP_INI_SCAN_DIR` in the test shell to load the pair without
-installing them system-wide. See the [Laravel contributor guide](packages/laravel/laravel-clickhouse/CONTRIBUTING.md)
-for static checks and test configuration.
+See the [PDO guide](native/ext-clickhouse-pdo/README.md) for connection
+options, result limits, and TLS.
 
-## Distribution
+## Laravel
 
-All development and pull requests belong here. The three original GitHub
-repositories serve as distribution mirrors. The [publishing workflow](.github/workflows/publish.yml)
-exports one directory as a repository root. Release tags live in the selected
-mirror, so each package keeps its own Composer or PIE version history.
-There is no combined root Composer package.
-
-Preview committed package trees and exercise the publisher offline with Git
-and Python 3.
+Install both extensions, then add the driver to a Laravel 12 or 13 application.
 
 ```bash
-python3 tools/distribute.py
-python3 tools/test-distribution.py
+composer require lucasacoutinho/clickhouse-laravel
 ```
 
-The test creates disposable local Git repositories and allows only file
-transport. See [Releasing](RELEASING.md) for setup, version checks and recovery.
+Laravel registers the `clickhouse` connection automatically. Use the system
+catalog to find the quantile functions available on your server.
 
-## History
+```php
+use Illuminate\Support\Facades\DB;
 
-Import commit `1143a1e` joins three directory moves. Each move has the
-original project head as its parent. The original commit IDs, authors and
-tags remain available. Duplicate tag names are qualified by project, for
-example `history/ext-clickhouse/v1.6.3` and
-`history/ext-clickhouse-pdo/v1.6.3`. Branch snapshots are under
-`history/<original-repository>/`.
-
-```bash
-git log --follow -- packages/laravel/laravel-clickhouse/src/ClickHouseConnection.php
-git tag --list 'history/*'
-git branch --all --list '*history/*'
+$functions = DB::connection('clickhouse')
+	->table('system.functions')
+	->where('is_aggregate', 1)
+	->where('name', 'like', 'quantile%')
+	->orderBy('name')
+	->pluck('name');
 ```
 
-The PHP projects are [MIT licensed](LICENSE). The C++ client remains a
-separate Git submodule with its own license.
+The [Laravel guide](packages/laravel/laravel-clickhouse/README.md) covers
+`PREWHERE`, `FINAL`, migrations, and Eloquent models.
+
+---
+
+[Build and test locally](CONTRIBUTING.md) · [Benchmarks](packages/laravel/laravel-clickhouse/benchmarks/README.md) · [Releases](RELEASING.md) · [MIT license](LICENSE)

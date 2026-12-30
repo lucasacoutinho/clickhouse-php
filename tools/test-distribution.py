@@ -53,6 +53,16 @@ def exercise(directory):
         git("init", "-q", "--bare", "-b", "main", str(repo))
         git("push", "-q", str(repo), f"{IMPORT}^{parent}^:refs/heads/main")
 
+    # Packagist gives PIE the tag verbatim, including its leading v.
+    for key in ("native", "pdo"):
+        workflow = Path(PACKAGES[key][0]) / ".github/workflows/release-source.yml"
+        git("switch", "-q", "--detach")
+        content = workflow.read_text()
+        workflow.write_text(content.replace("$GITHUB_REF_NAME-src.tgz", "$version-src.tgz"))
+        git("commit", "-qam", "Simulate stripping the version prefix")
+        distribute(key, error="Wrong PIE archive")
+        git("switch", "-q", "main")
+
     original = plan()
     current = distribute("native").split()[2][1:]
     for file in (
