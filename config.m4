@@ -62,6 +62,7 @@ if test "$PHP_CLICKHOUSE" != "no"; then
     [$CLICKHOUSE_COMMON_FLAGS $PHP_CLICKHOUSE_STDCXX],
     [cxx])
   PHP_ADD_EXTENSION_DEP([clickhouse], [date])
+  PHP_ADD_MAKEFILE_FRAGMENT()
 
   CLICKHOUSE_CPP_CXX_SOURCES=" \
     clickhouse-cpp/clickhouse/base/compressed.cpp \
@@ -77,7 +78,7 @@ if test "$PHP_CLICKHOUSE" != "no"; then
     clickhouse-cpp/clickhouse/columns/date.cpp \
     clickhouse-cpp/clickhouse/columns/decimal.cpp \
     clickhouse-cpp/clickhouse/columns/enum.cpp \
-    clickhouse-cpp/clickhouse/columns/factory.cpp \
+    contrib_column_factory.cpp \
     clickhouse-cpp/clickhouse/columns/geo.cpp \
     clickhouse-cpp/clickhouse/columns/ip4.cpp \
     clickhouse-cpp/clickhouse/columns/ip6.cpp \
@@ -196,7 +197,7 @@ if test "$PHP_CLICKHOUSE" != "no"; then
   PHP_ADD_BUILD_DIR([$ext_builddir/clickhouse-cpp/contrib/zstd/zstd/legacy])
 
   PHP_INSTALL_HEADERS([ext/clickhouse],
-    [php_clickhouse.h src/column_convert.h])
+    [php_clickhouse.h src/block.h src/column_convert.h src/column_factory.h src/query_stats.h])
   PHP_INSTALL_HEADERS([ext/clickhouse/clickhouse-cpp/clickhouse],
     [block.h client.h error_codes.h exceptions.h protocol.h query.h server_exception.h version.h])
   PHP_INSTALL_HEADERS([ext/clickhouse/clickhouse-cpp/clickhouse/base],

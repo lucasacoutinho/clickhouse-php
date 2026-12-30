@@ -16,7 +16,7 @@ extern "C" {
 #endif
 }
 
-#define PHP_CLICKHOUSE_VERSION "1.6.3"
+#define PHP_CLICKHOUSE_VERSION "1.6.4"
 #define PHP_CLICKHOUSE_EXTNAME "clickhouse"
 
 #ifndef ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE

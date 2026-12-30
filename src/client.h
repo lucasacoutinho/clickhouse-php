@@ -2,6 +2,7 @@
 #define PHP_CLICKHOUSE_CLIENT_H
 
 #include "php_clickhouse.h"
+#include "src/query_stats.h"
 #include "clickhouse/client.h"
 
 #include <memory>
@@ -9,6 +10,8 @@
 struct php_clickhouse_client
 {
     std::unique_ptr<clickhouse::Client> client;
+    php_clickhouse_query_stats stats;
+    bool busy;
     zend_object std;
 };
 

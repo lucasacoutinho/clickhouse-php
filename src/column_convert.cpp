@@ -1,5 +1,6 @@
 #include "src/column_convert.h"
 #include "src/common.h"
+#include "src/column_factory.h"
 
 #include "clickhouse/columns/array.h"
 #include "clickhouse/columns/bool.h"
@@ -311,34 +312,49 @@ static void tuple_to_zval(const ColumnRef &col, size_t index, zval *rv)
 
 static void map_to_zval(const ColumnRef &col, size_t index, zval *rv)
 {
-    auto typed = col->As<ColumnMap>();
-
-    /* Map::GetAsColumn(n) returns a Tuple column representing the key-value pairs at row n */
-    auto slice = typed->GetAsColumn(index);
-    auto tuple_col = slice->As<ColumnTuple>();
-
-    size_t n = tuple_col ? tuple_col->Size() : 0;
-    array_init_size(rv, n);
-    if (tuple_col && tuple_col->TupleSize() >= 2) {
-        auto k_col = (*tuple_col)[0];
-        auto v_col = (*tuple_col)[1];
-        for (size_t i = 0; i < tuple_col->Size(); ++i) {
-            zval key, val;
-            php_clickhouse_column_to_zval(k_col, i, &key);
-            php_clickhouse_column_to_zval(v_col, i, &val);
-
-            if (Z_TYPE(key) == IS_STRING) {
-                add_assoc_zval_ex(rv, Z_STRVAL(key), Z_STRLEN(key), &val);
-            } else if (Z_TYPE(key) == IS_LONG) {
-                add_index_zval(rv, Z_LVAL(key), &val);
-            } else {
-                /* Convert key to string */
-                zend_string *key_str = zval_get_string(&key);
-                add_assoc_zval_ex(rv, ZSTR_VAL(key_str), ZSTR_LEN(key_str), &val);
-                zend_string_release(key_str);
-            }
-            zval_ptr_dtor(&key);
+    ColumnRef tuples;
+    size_t start = 0;
+    size_t end = 0;
+    if (auto *map = dynamic_cast<php_clickhouse_map *>(col.get())) {
+        const auto &offsets = map->entries->GetOffsets()->GetWritableData();
+        tuples = map->entries->GetData();
+        const uint64_t first = index == 0 ? 0 : offsets.at(index - 1);
+        const uint64_t last = offsets.at(index);
+        if (UNEXPECTED(last < first || last > tuples->Size())) {
+            zend_throw_exception(clickhouse_ce_ValidationException,
+                                 "Invalid ClickHouse map offsets", 0);
+            ZVAL_NULL(rv);
+            return;
         }
+        start = static_cast<size_t>(first);
+        end = static_cast<size_t>(last);
+    } else {
+        // Upstream Slice() and CloneEmpty() can return a plain ColumnMap.
+        tuples = col->As<ColumnMap>()->GetAsColumn(index);
+        end = tuples->Size();
+    }
+
+    auto tuple = tuples->As<ColumnTuple>();
+    array_init_size(rv, end - start);
+    if (!tuple || tuple->TupleSize() != 2)
+        return;
+    const auto keys = (*tuple)[0];
+    const auto values = (*tuple)[1];
+    for (size_t i = start; i < end; ++i) {
+        zval key, val;
+        php_clickhouse_column_to_zval(keys, i, &key);
+        php_clickhouse_column_to_zval(values, i, &val);
+
+        if (Z_TYPE(key) == IS_STRING) {
+            add_assoc_zval_ex(rv, Z_STRVAL(key), Z_STRLEN(key), &val);
+        } else if (Z_TYPE(key) == IS_LONG) {
+            add_index_zval(rv, Z_LVAL(key), &val);
+        } else {
+            zend_string *key_str = zval_get_string(&key);
+            add_assoc_zval_ex(rv, ZSTR_VAL(key_str), ZSTR_LEN(key_str), &val);
+            zend_string_release(key_str);
+        }
+        zval_ptr_dtor(&key);
     }
 }
 

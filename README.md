@@ -98,6 +98,49 @@ $client->selectByBlock('SELECT * FROM test', function (Block $block): void {
 The public PHP API is declared in
 [`clickhouse.stub.php`](clickhouse.stub.php).
 
+### Streaming a query
+
+`beginSelect()` starts a query on this client. Each `nextBlock()` returns a
+non-empty `Block`, or `null` at the end. Call `cancel()` if you stop early.
+It drains the response and is safe to call after the final block.
+
+```php
+$client->beginSelect('SELECT number FROM numbers(1000000)', null, null, 'export-42');
+try {
+    while (($block = $client->nextBlock()) !== null) {
+        foreach ($block->toArray() as $row) {
+            echo $row['number'], "\n";
+        }
+    }
+} finally {
+    $client->cancel();
+}
+$stats = $client->getLastQueryStats();
+```
+
+Only one query can run on a client. Use `isSelecting()` to check its state.
+Calling `nextBlock()` without an active query throws `ValidationException`.
+For `selectByBlock()`, returning `false` or throwing from a data, progress or
+profile callback stops further callbacks. Cancellation takes effect on the
+next data block. An exception is rethrown after draining.
+
+`getLastQueryStats()` returns the supplied `query_id` (empty by default) and
+the accumulated `rows`, `bytes`, `total_rows`, `written_rows` and
+`written_bytes` progress counters. Rows read by the server can exceed rows
+returned. A block insert records its row count on success. Counters that
+exceed `PHP_INT_MAX` are returned as decimal strings.
+
+### Decimal values
+
+Pass strings for exact values. `Column::create('Decimal(6, 2)', ['123'])`
+stores `123.00`. Convert callers that previously supplied scaled integers to
+explicit decimal strings, for example `'1.23'`. Excess fractional digits
+raise `ValidationException`. Precision must be 1 through 38 and scale must
+be between zero and precision. Cast Decimal256 columns to String in SQL
+before selecting them. If an unsupported decimal reaches the wire reader,
+the client reconnects to discard the unread packet. Session settings and
+temporary tables are lost on that connection.
+
 ## TLS
 
 Pass an SSL option array as the 15th `ClientOptions` constructor argument.
@@ -152,10 +195,11 @@ git submodule update --init --recursive
 
 ## Docker
 
-Versioned and rolling images are published for each supported PHP release:
+After publication, use the versioned tag for 1.6.4 or the rolling tag for
+the latest published image.
 
 ```bash
-docker pull ghcr.io/lucasacoutinho/ext-clickhouse:php8.6-v1.6.3
+docker pull ghcr.io/lucasacoutinho/ext-clickhouse:php8.6-v1.6.4
 docker pull ghcr.io/lucasacoutinho/ext-clickhouse:php8.6-latest
 ```
 
@@ -191,9 +235,13 @@ pins should prefer upstream tags. A post-tag pin must document the fixes it
 needs and pass the full PHP matrix. Source archives include the initialized
 submodule so PIE can build without running git commands.
 
-Extension releases use their own version numbers. A dependency-only bug fix or
-security update can be a patch release. Observable protocol, type, or TLS
-changes require a minor release. PHP API or ABI breaks require a major release.
+Starting with v1.6.4, `ext-clickhouse`, `ext-clickhouse-pdo`, and
+`clickhouse-laravel` share a release number. The bundled `clickhouse-cpp`
+library follows its own versioning.
+
+A dependency-only bug fix or security update can be a patch release. Observable
+protocol, type, or TLS changes require a minor release. PHP API or ABI breaks
+require a major release.
 
 ## Testing
 

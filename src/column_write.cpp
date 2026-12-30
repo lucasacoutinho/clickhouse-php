@@ -290,48 +290,38 @@ static bool datetime_in_timezone_to_epoch(const struct tm &tm_buf, const std::st
     return initialized;
 }
 
-static bool decimal_value_fits_precision(std::string_view input, size_t precision, size_t scale)
+static bool normalize_decimal(std::string &input, size_t precision, size_t scale)
 {
-    if (input.empty())
+    if (input.empty() || scale > precision)
         return false;
 
-    size_t pos = input[0] == '-' ? 1 : 0;
-    if (pos == input.size())
-        return false;
-
-    size_t dot = std::string_view::npos;
-    size_t digits = 0;
-    for (size_t i = pos; i < input.size(); ++i) {
-        if (input[i] == '.') {
-            if (dot != std::string_view::npos) {
-                return false;
-            }
-            dot = i;
+    const size_t start = input.front() == '-' ? 1 : 0;
+    size_t whole_digits = 0;
+    size_t fractional_digits = 0;
+    bool has_dot = false;
+    bool has_digits = false;
+    for (size_t i = start; i < input.size(); ++i) {
+        if (input[i] == '.' && !has_dot) {
+            has_dot = true;
             continue;
         }
-        if (!is_decimal_digit(input[i])) {
+        if (!is_decimal_digit(input[i]))
             return false;
+
+        has_digits = true;
+        if (has_dot) {
+            ++fractional_digits;
+        } else if (whole_digits || input[i] != '0') {
+            ++whole_digits;
         }
-        digits++;
     }
-    if (digits == 0)
+    if (!has_digits || whole_digits > precision - scale || fractional_digits > scale)
         return false;
 
-    std::string scaled_digits;
-    if (dot == std::string_view::npos) {
-        scaled_digits.assign(input.substr(pos));
-    } else {
-        scaled_digits.assign(input.substr(pos, dot - pos));
-        size_t fractional_digits = input.size() - dot - 1;
-        size_t copied_fractional_digits = std::min(fractional_digits, scale);
-        scaled_digits.append(input.substr(dot + 1, copied_fractional_digits));
-        scaled_digits.append(scale - copied_fractional_digits, '0');
-    }
-
-    size_t first_nonzero = scaled_digits.find_first_not_of('0');
-    size_t significant_digits =
-        first_nonzero == std::string::npos ? 0 : scaled_digits.size() - first_nonzero;
-    return significant_digits <= precision;
+    // clickhouse-cpp interprets strings without a decimal point as unscaled integers.
+    if (!has_dot && scale > 0)
+        input.push_back('.');
+    return true;
 }
 
 template <typename T> static bool zval_to_integral(zval *value, T &out)
@@ -1069,10 +1059,10 @@ static void write_decimal(ColumnRef &col, zval *value)
     std::string decimal(ZSTR_VAL(str), ZSTR_LEN(str));
     zend_string_release(str);
 
-    if (!decimal_value_fits_precision(decimal, typed->GetPrecision(), typed->GetScale())) {
+    if (!normalize_decimal(decimal, typed->GetPrecision(), typed->GetScale())) {
         zend_throw_exception_ex(clickhouse_ce_ValidationException, 0,
-                                "Decimal value is invalid or exceeds precision %zu: %s",
-                                typed->GetPrecision(), decimal.c_str());
+                                "Invalid value for Decimal(%zu, %zu): %s", typed->GetPrecision(),
+                                typed->GetScale(), decimal.c_str());
         return;
     }
 

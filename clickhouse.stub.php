@@ -90,8 +90,22 @@ final class Client {
 
     public function select(string $query, ?array $params = null, ?array $settings = null, ?string $queryId = null): array {}
 
+    public function beginSelect(string $query, ?array $params = null, ?array $settings = null, ?string $queryId = null): void {}
+
+    /** Returns the next non-empty block or null at the end of the result. */
+    public function nextBlock(): ?Block {}
+
+    /** Cancel an active selection and drain its response. Safe to call when idle. */
+    public function cancel(): void {}
+
+    public function isSelecting(): bool {}
+
+    /** Counters above PHP_INT_MAX are decimal strings. */
+    public function getLastQueryStats(): array {}
+
     /**
-     * @param callable $callback Called per data block. Return false to cancel.
+     * Return false from any callback to stop delivery and cancel the query.
+     * @param callable $callback Called per data block.
      * @param callable|null $onProgress Called with progress counters.
      * @param callable|null $onProfile Called with profile counters.
      */
