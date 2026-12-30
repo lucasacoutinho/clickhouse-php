@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  distributions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+      - name: Verify package identities, histories and isolated publishing
+        run: |
+          python3 tools/distribute.py
+          python3 tools/test-distribution.py
+          for manifest in native/*/composer.json packages/laravel/*/composer.json; do
+            composer validate --strict "$manifest"
+          done
+
+  driver-checks:
+    uses: ./.github/workflows/native-checks.yml
+
+  quality:
+    name: Code quality
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: packages/laravel/laravel-clickhouse
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: Validate Composer metadata
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: >-
+          composer install
+          --no-interaction
+          --prefer-dist
+          --ignore-platform-req=ext-clickhouse
+          --ignore-platform-req=ext-pdo_clickhouse
+
+      - name: Check formatting
+        run: composer format:check
+
+      - name: Run PHPStan and Psalm
+        run: composer analyse
+
+  integration:
+    name: PHP ${{ matrix.php }} ${{ matrix.phpts }} / ClickHouse ${{ matrix.clickhouse }} / Laravel ${{ matrix.laravel || 'N/A' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
+        phpts: [nts]
+        clickhouse: ['26.6']
+        include:
+          - { php: '8.2', laravel: '12', testbench: '10' }
+          - { php: '8.3', laravel: '12', testbench: '10' }
+          - { php: '8.4', laravel: '13', testbench: '11' }
+          - { php: '8.5', laravel: '13', testbench: '11' }
+          - { php: '8.6', laravel: '13', testbench: '11' }
+          - { php: '8.3', phpts: nts, clickhouse: '26.3', laravel: '13', testbench: '11' }
+          - { php: '8.5', phpts: nts, clickhouse: '26.3', laravel: '13', testbench: '11' }
+          - { php: '8.5', phpts: nts, clickhouse: '26.8', laravel: '13', testbench: '11' }
+          - { php: '8.6', phpts: ts, clickhouse: '26.6', laravel: '12', testbench: '10' }
+
+    env:
+      CLICKHOUSE_HOST: 127.0.0.1
+      CLICKHOUSE_PORT: '9000'
+      CLICKHOUSE_PORT_2: '9001'
+      CLICKHOUSE_DATABASE: default
+
+    services:
+      clickhouse1:
+        image: clickhouse/clickhouse-server:${{ matrix.clickhouse }}
+        env:
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+          CLICKHOUSE_PASSWORD: ""
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      clickhouse2:
+        image: clickhouse/clickhouse-server:${{ matrix.clickhouse }}
+        env:
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+          CLICKHOUSE_PASSWORD: ""
+        ports:
+          - 9001:9000
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@v2
+        env:
+          phpts: ${{ matrix.phpts }}
+        with:
+          php-version: ${{ matrix.php }}
+          tools: phpize, composer:v2
+          extensions: pdo
+          coverage: none
+
+      - name: Compile and test both local drivers
+        run: bash tools/test-drivers.sh
+
+      - name: Test Laravel with the local drivers
+        if: matrix.laravel
+        working-directory: packages/laravel/laravel-clickhouse
+        env:
+          LARAVEL: ${{ matrix.laravel }}
+          TESTBENCH: ${{ matrix.testbench }}
+        run: |
+          export PHP_INI_SCAN_DIR=":$GITHUB_WORKSPACE/native/modules.d"
+          composer update --no-interaction --prefer-dist \
+            --with "laravel/framework:$LARAVEL.*" --with "orchestra/testbench:$TESTBENCH.*"
+          composer test:unit
+          composer test:integration

@@ -1,0 +1,82 @@
+name: Publish one package
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Distribution target
+        type: choice
+        required: true
+        options: [native, pdo, laravel]
+      version:
+        description: Stable version without the v prefix
+        type: string
+        required: true
+      publish:
+        description: Push the selected branch and release tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: distribution
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the committed package and destination
+        env:
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+        run: python3 tools/distribute.py "$PACKAGE" --version "$VERSION" --check-remote
+
+      - name: Require successful main CI at the selected commit
+        if: inputs.publish
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo,
+              workflow_id: 'ci.yml',
+              event: 'push',
+              branch: 'main',
+              head_sha: context.sha,
+              per_page: 1,
+            })
+            const [run] = data.workflow_runs
+            if (run?.head_sha !== context.sha || run.conclusion !== 'success') {
+              core.setFailed('Wait for CI to pass on this main commit.')
+            }
+
+  publish:
+    needs: preview
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    environment: distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Update only the selected distribution
+        env:
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.DISTRIBUTION_TOKEN }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!gh auth git-credential'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          test -n "$GH_TOKEN" || { echo "Configure DISTRIBUTION_TOKEN in the distribution environment." >&2; exit 1; }
+          python3 tools/distribute.py "$PACKAGE" --version "$VERSION" --publish

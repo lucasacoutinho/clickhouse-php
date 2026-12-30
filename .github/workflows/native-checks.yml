@@ -43,16 +43,18 @@ jobs:
         run: |
           phpize
           ./configure --enable-clickhouse
-          php_includes="$(php-config --includes)"
-          common_args="-std=c++17 -DHAVE_CONFIG_H=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 \
-            -DCH_USE_ABSEIL_FOR_BIGNUM=1 -DCH_MAP_BOOL_TO_UINT8=0 -DCH_NON_OPTIONAL_CURRENT_ENDPOINT=0 \
-            -I. -Iclickhouse-cpp -Iclickhouse-cpp/contrib/absl \
-            -Iclickhouse-cpp/clickhouse/cityhash -Iclickhouse-cpp/contrib/lz4/lz4 \
-            -Iclickhouse-cpp/contrib/zstd/zstd $php_includes"
+          read -ra php_includes <<< "$(php-config --includes)"
+          common_args=(
+            -std=c++17 -DHAVE_CONFIG_H=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1
+            -DCH_USE_ABSEIL_FOR_BIGNUM=1 -DCH_MAP_BOOL_TO_UINT8=0 -DCH_NON_OPTIONAL_CURRENT_ENDPOINT=0
+            -I. -Iclickhouse-cpp -Iclickhouse-cpp/contrib/absl
+            -Iclickhouse-cpp/clickhouse/cityhash -Iclickhouse-cpp/contrib/lz4/lz4
+            -Iclickhouse-cpp/contrib/zstd/zstd "${php_includes[@]}"
+          )
           git ls-files '*.cpp' \
             | grep -Ev '^(clickhouse-cpp|build)/' \
             | grep -Ev '^src/error_codes.cpp$' \
-            | while read -r file; do clang-tidy --quiet "$file" -- $common_args; done
+            | while read -r file; do clang-tidy --quiet "$file" -- "${common_args[@]}"; done
 
       - name: Check PDO C/C++ formatting
         working-directory: native/ext-clickhouse-pdo
@@ -63,13 +65,15 @@ jobs:
         run: |
           phpize
           ./configure --enable-pdo-clickhouse
-          php_includes="$(php-config --includes)"
-          common_args="-std=c++17 -DHAVE_CONFIG_H=1 -DCH_USE_ABSEIL_FOR_BIGNUM=1 -DCH_MAP_BOOL_TO_UINT8=0 -DCH_NON_OPTIONAL_CURRENT_ENDPOINT=0 \
-            -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 \
-            -I. -I../ext-clickhouse -I../ext-clickhouse/clickhouse-cpp \
-            -I../ext-clickhouse/clickhouse-cpp/contrib/absl $php_includes"
+          read -ra php_includes <<< "$(php-config --includes)"
+          common_args=(
+            -std=c++17 -DHAVE_CONFIG_H=1 -DCH_USE_ABSEIL_FOR_BIGNUM=1 -DCH_MAP_BOOL_TO_UINT8=0 -DCH_NON_OPTIONAL_CURRENT_ENDPOINT=0
+            -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1
+            -I. -I../ext-clickhouse -I../ext-clickhouse/clickhouse-cpp
+            -I../ext-clickhouse/clickhouse-cpp/contrib/absl "${php_includes[@]}"
+          )
           git ls-files '*.cpp' \
-            | while read -r file; do clang-tidy --quiet "$file" -- $common_args; done
+            | while read -r file; do clang-tidy --quiet "$file" -- "${common_args[@]}"; done
 
   sanitizers:
     runs-on: ubuntu-latest
@@ -235,7 +239,7 @@ jobs:
             exit
           fi
           pdo_args=()
-          if ! php -n -m | grep -q '^PDO$'; then
+          if ! php -n -r 'exit(extension_loaded("pdo") ? 0 : 1);'; then
             pdo_args=(-d extension=pdo)
           fi
           TEST_PHP_EXECUTABLE="$(command -v php)" \
