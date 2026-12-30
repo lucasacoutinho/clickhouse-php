@@ -11,7 +11,7 @@ extern "C" {
 #include "ext/pdo/php_pdo_driver.h"
 }
 
-#define PHP_PDO_CLICKHOUSE_VERSION "1.6.3"
+#define PHP_PDO_CLICKHOUSE_VERSION "1.6.4"
 
 #if PHP_VERSION_ID < 80000
 typedef int zend_result;
@@ -25,19 +25,35 @@ extern const pdo_driver_t pdo_clickhouse_driver;
 
 #include "clickhouse/client.h"
 #include "clickhouse/block.h"
+#include "src/query_stats.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
+
+enum
+{
+    PDO_CLICKHOUSE_ATTR_STREAMING = PDO_ATTR_DRIVER_SPECIFIC,
+    PDO_CLICKHOUSE_ATTR_QUERY_ID,
+    PDO_CLICKHOUSE_ATTR_QUERY_STATS
+};
+
+struct pdo_clickhouse_stmt;
 
 /* Per-connection driver data stored in pdo_dbh_t->driver_data. */
 struct pdo_clickhouse_db_handle
 {
-    std::unique_ptr<clickhouse::Client> client;
+    /* The native client copies callbacks, so their target must outlive it. */
+    php_clickhouse_query_stats stats;
+    std::string query_id;
     std::unique_ptr<clickhouse::ClientOptions> options;
+    std::unique_ptr<clickhouse::Client> client;
 
     /* Connection state */
     bool ssl_enabled;
+    bool transport_failed;
+    pdo_clickhouse_stmt *active_stmt = nullptr;
     size_t max_buffered_rows;
     size_t max_buffered_bytes;
 
@@ -57,7 +73,12 @@ struct pdo_clickhouse_stmt
 {
     pdo_clickhouse_db_handle *H; /* back-reference to connection */
 
-    /* SELECT results: all blocks collected into rows */
+    std::optional<std::string> query_id;
+    php_clickhouse_query_stats stats;
+    bool streaming;
+    bool active; /* This statement owns the pending response. */
+
+    /* Streaming statements retain at most one data block. */
     std::vector<pdo_clickhouse_result_block> blocks;
     std::vector<std::string> col_names;
     std::vector<std::string> col_type_names;
@@ -65,26 +86,24 @@ struct pdo_clickhouse_stmt
     size_t current_block;
     size_t rows_fetched_in_block;
 
-    bool executed;
-    zend_long affected_rows;
-
     /* Extended errors belong to the statement that produced them. */
     int errcode;
     std::string errmsg;
 };
 
-static inline void pdo_clickhouse_accumulate_written_rows(zend_long &total, uint64_t written_rows)
+static inline zend_long pdo_clickhouse_row_count(uint64_t rows)
 {
-    if (written_rows > static_cast<uint64_t>(ZEND_LONG_MAX - total)) {
-        total = ZEND_LONG_MAX;
-    } else {
-        total += static_cast<zend_long>(written_rows);
-    }
+    return rows > static_cast<uint64_t>(ZEND_LONG_MAX) ? ZEND_LONG_MAX
+                                                       : static_cast<zend_long>(rows);
 }
 
 /* Method tables */
 extern const struct pdo_dbh_methods clickhouse_dbh_methods;
 extern const struct pdo_stmt_methods clickhouse_stmt_methods;
+
+bool pdo_clickhouse_ready(pdo_dbh_t *dbh, pdo_stmt_t *stmt);
+const char *pdo_clickhouse_sqlstate(const std::exception &e);
+void pdo_clickhouse_exception(pdo_dbh_t *dbh, pdo_stmt_t *stmt, const std::exception &e);
 
 /* Error helper */
 void pdo_clickhouse_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *errmsg,

@@ -1,4 +1,6 @@
 #include "php_pdo_clickhouse.h"
+#include "clickhouse/exceptions.h"
+#include "src/column_factory.h"
 
 #include <algorithm>
 #include <cctype>
@@ -6,6 +8,8 @@
 #include <cstring>
 #include <chrono>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <new>
 #include <vector>
 
@@ -46,14 +50,14 @@ static bool clickhouse_parse_dsn_bool(const char *src, bool *out)
     return false;
 }
 
-static bool clickhouse_parse_positive_size(const char *src, size_t *out)
+static bool clickhouse_parse_size(const char *src, size_t *out, size_t minimum = 1,
+                                  size_t maximum = ZEND_LONG_MAX)
 {
     if (!src || !*src) {
         return false;
     }
 
     size_t value = 0;
-    const size_t maximum = static_cast<size_t>(ZEND_LONG_MAX);
     for (const char *digit = src; *digit; ++digit) {
         if (*digit < '0' || *digit > '9') {
             return false;
@@ -66,7 +70,7 @@ static bool clickhouse_parse_positive_size(const char *src, size_t *out)
     }
 
     *out = value;
-    return value != 0;
+    return value >= minimum;
 }
 
 static bool clickhouse_is_zero_number_string(const std::string &value)
@@ -119,6 +123,61 @@ static bool clickhouse_param_bool_is_truthy(const char *src, size_t src_len)
     return true;
 }
 
+const char *pdo_clickhouse_sqlstate(const std::exception &e)
+{
+    if (dynamic_cast<const std::system_error *>(&e) ||
+        dynamic_cast<const clickhouse::OpenSSLError *>(&e)) {
+        return "08S01";
+    }
+    /* clickhouse-cpp uses ProtocolError for EOF as well as local codec failures. */
+    if (dynamic_cast<const clickhouse::ProtocolError *>(&e)) {
+        const std::string_view message(e.what());
+        if (message == "connection closed by peer while reading" ||
+            message == "fail to receive data packet" ||
+            (message.find("can't read ") == 0 &&
+             message.find("from input stream") != std::string_view::npos) ||
+            message.find("Failed to write ") == 0 ||
+            message.find("server reported an error, but the exception packet") == 0) {
+            return "08S01";
+        }
+    }
+    return "HY000";
+}
+
+void pdo_clickhouse_exception(pdo_dbh_t *dbh, pdo_stmt_t *stmt, const std::exception &e)
+{
+    if (dynamic_cast<const php_clickhouse_unsupported_decimal *>(&e)) {
+        /* This type was rejected before its packet could be consumed. */
+        auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
+        try {
+            H->client->ResetConnection();
+        } catch (const std::exception &) {
+            H->transport_failed = true;
+        }
+    }
+    auto *server = dynamic_cast<const clickhouse::ServerException *>(&e);
+    pdo_clickhouse_error(dbh, stmt, server ? server->GetCode() : -1, e.what(),
+                         pdo_clickhouse_sqlstate(e));
+}
+
+bool pdo_clickhouse_ready(pdo_dbh_t *dbh, pdo_stmt_t *stmt)
+{
+    auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
+    if (H->transport_failed) {
+        pdo_clickhouse_error(dbh, stmt, -1, "ClickHouse connection lost. Reconnect before use",
+                             "08S01");
+        return false;
+    }
+    if (H->client->IsSelecting()) {
+        pdo_clickhouse_error(dbh, stmt, -1,
+                             "ClickHouse has an active streaming cursor. Fetch all rows or call "
+                             "closeCursor() before starting another query",
+                             "HY000");
+        return false;
+    }
+    return true;
+}
+
 void pdo_clickhouse_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const char *errmsg,
                           const char *sqlstate)
 {
@@ -135,6 +194,10 @@ void pdo_clickhouse_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt, int errcode, const c
     }
 
     if (sqlstate) {
+        /* A timed-out response may still arrive. Never read it as the next query's result. */
+        if (strcmp(sqlstate, "08S01") == 0) {
+            H->transport_failed = true;
+        }
         strncpy(*pdo_err, sqlstate, sizeof(*pdo_err));
         (*pdo_err)[5] = '\0';
     } else {
@@ -166,6 +229,17 @@ void pdo_clickhouse_clear_error(pdo_dbh_t *dbh, pdo_stmt_t *stmt)
     memcpy(*pdo_err, "00000", sizeof("00000"));
 }
 
+/* GC can collect a PDO and its statement as a cycle, in either order.
+ * A later statement destructor must not try to drain a closed connection. */
+static void clickhouse_detach_cursor(pdo_clickhouse_db_handle *H)
+{
+    if (H->active_stmt) {
+        H->active_stmt->active = false;
+        H->active_stmt->H = nullptr;
+        H->active_stmt = nullptr;
+    }
+}
+
 #if PHP_VERSION_ID < 80100
 static int clickhouse_handle_closer(pdo_dbh_t *dbh)
 #else
@@ -174,9 +248,8 @@ static void clickhouse_handle_closer(pdo_dbh_t *dbh)
 {
     auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
     if (H) {
-        H->client.~unique_ptr();
-        H->options.~unique_ptr();
-        H->errmsg.~basic_string();
+        clickhouse_detach_cursor(H);
+        H->~pdo_clickhouse_db_handle();
         pefree(H, dbh->is_persistent);
         dbh->driver_data = nullptr;
     }
@@ -185,26 +258,41 @@ static void clickhouse_handle_closer(pdo_dbh_t *dbh)
 #endif
 }
 
-static bool clickhouse_handle_preparer_impl(pdo_dbh_t *dbh, pdo_stmt_t *stmt)
+static bool clickhouse_handle_preparer_impl(pdo_dbh_t *dbh, pdo_stmt_t *stmt, zval *driver_options)
 {
     auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
+    zval *streaming = nullptr;
+    zval *query_id = nullptr;
+    if (driver_options && Z_TYPE_P(driver_options) == IS_ARRAY) {
+        auto *options = Z_ARRVAL_P(driver_options);
+        streaming = zend_hash_index_find(options, PDO_CLICKHOUSE_ATTR_STREAMING);
+        query_id = zend_hash_index_find(options, PDO_CLICKHOUSE_ATTR_QUERY_ID);
+    }
+    if (streaming) {
+        ZVAL_DEREF(streaming);
+        if (Z_TYPE_P(streaming) != IS_TRUE && Z_TYPE_P(streaming) != IS_FALSE &&
+            !(Z_TYPE_P(streaming) == IS_LONG &&
+              (Z_LVAL_P(streaming) == 0 || Z_LVAL_P(streaming) == 1))) {
+            pdo_clickhouse_error(dbh, nullptr, -1, "CLICKHOUSE_ATTR_STREAMING expects a boolean",
+                                 "HY000");
+            return false;
+        }
+    }
+    if (query_id) {
+        ZVAL_DEREF(query_id);
+        if (Z_TYPE_P(query_id) != IS_STRING) {
+            pdo_clickhouse_error(dbh, nullptr, -1, "CLICKHOUSE_ATTR_QUERY_ID expects a string",
+                                 "HY000");
+            return false;
+        }
+    }
 
-    auto *S = static_cast<pdo_clickhouse_stmt *>(ecalloc(1, sizeof(pdo_clickhouse_stmt)));
-
-    /* Placement-new for ALL C++ members */
-    new (&S->blocks) std::vector<pdo_clickhouse_result_block>();
-    new (&S->col_names) std::vector<std::string>();
-    new (&S->col_type_names) std::vector<std::string>();
-    new (&S->errmsg) std::string();
-
+    auto *S = new (emalloc(sizeof(pdo_clickhouse_stmt))) pdo_clickhouse_stmt{};
     S->H = H;
-    S->total_rows = 0;
-    S->current_block = 0;
-    S->rows_fetched_in_block = 0;
-    S->executed = false;
-    S->affected_rows = 0;
-    S->errcode = 0;
-
+    S->streaming = streaming && zend_is_true(streaming);
+    if (query_id) {
+        S->query_id.emplace(Z_STRVAL_P(query_id), Z_STRLEN_P(query_id));
+    }
     stmt->driver_data = S;
     stmt->methods = &clickhouse_stmt_methods;
 
@@ -220,13 +308,13 @@ static bool clickhouse_handle_preparer_impl(pdo_dbh_t *dbh, pdo_stmt_t *stmt)
 static int clickhouse_handle_preparer(pdo_dbh_t *dbh, const char *sql, size_t sql_len,
                                       pdo_stmt_t *stmt, zval *driver_options)
 {
-    return clickhouse_handle_preparer_impl(dbh, stmt) ? 1 : 0;
+    return clickhouse_handle_preparer_impl(dbh, stmt, driver_options) ? 1 : 0;
 }
 #else
 static bool clickhouse_handle_preparer(pdo_dbh_t *dbh, zend_string *sql, pdo_stmt_t *stmt,
                                        zval *driver_options)
 {
-    return clickhouse_handle_preparer_impl(dbh, stmt);
+    return clickhouse_handle_preparer_impl(dbh, stmt, driver_options);
 }
 #endif
 
@@ -234,21 +322,18 @@ static zend_long clickhouse_handle_doer_impl(pdo_dbh_t *dbh, const char *sql, si
 {
     auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
     pdo_clickhouse_clear_error(dbh, nullptr);
+    if (!pdo_clickhouse_ready(dbh, nullptr)) {
+        return -1;
+    }
 
     try {
-        clickhouse::Query q(std::string(sql, sql_len));
-        zend_long affected_rows = 0;
-        q.OnProgress([&](const clickhouse::Progress &progress) {
-            pdo_clickhouse_accumulate_written_rows(affected_rows, progress.written_rows);
-        });
+        H->stats.reset(H->query_id);
+        clickhouse::Query q(std::string(sql, sql_len), H->query_id);
+        H->stats.attach(q);
         H->client->Execute(q);
-        pdo_clickhouse_clear_error(dbh, nullptr);
-        return affected_rows;
-    } catch (const clickhouse::ServerException &e) {
-        pdo_clickhouse_error(dbh, nullptr, e.GetCode(), e.what(), "HY000");
-        return -1;
+        return pdo_clickhouse_row_count(H->stats.written_rows);
     } catch (const std::exception &e) {
-        pdo_clickhouse_error(dbh, nullptr, -1, e.what(), "HY000");
+        pdo_clickhouse_exception(dbh, nullptr, e);
         return -1;
     }
 }
@@ -448,6 +533,12 @@ static int clickhouse_handle_get_attribute(pdo_dbh_t *dbh, zend_long attr, zval 
     auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
 
     switch (attr) {
+    case PDO_CLICKHOUSE_ATTR_QUERY_ID:
+        ZVAL_STRINGL(val, H->query_id.data(), H->query_id.size());
+        return 1;
+    case PDO_CLICKHOUSE_ATTR_QUERY_STATS:
+        H->stats.to_zval(val);
+        return 1;
     case PDO_ATTR_SERVER_VERSION: {
         try {
             const auto &info = H->client->GetServerInfo();
@@ -473,6 +564,10 @@ static int clickhouse_handle_get_attribute(pdo_dbh_t *dbh, zend_long attr, zval 
         }
     }
     case PDO_ATTR_CONNECTION_STATUS:
+        if (H->transport_failed) {
+            ZVAL_STRING(val, "Connection lost");
+            return 1;
+        }
         ZVAL_STRING(val,
                     H->ssl_enabled ? "Connected via native TCP (TLS)" : "Connected via native TCP");
         return 1;
@@ -487,7 +582,41 @@ static int clickhouse_handle_set_attribute(pdo_dbh_t *dbh, zend_long attr, zval 
 static bool clickhouse_handle_set_attribute(pdo_dbh_t *dbh, zend_long attr, zval *val)
 #endif
 {
-    return false; /* No settable attributes yet */
+    if (attr == PDO_CLICKHOUSE_ATTR_STREAMING) {
+        pdo_clickhouse_error(dbh, nullptr, -1,
+                             "CLICKHOUSE_ATTR_STREAMING is only supported by PDO::prepare",
+                             "HY000");
+        return false;
+    }
+    if (attr != PDO_CLICKHOUSE_ATTR_QUERY_ID) {
+        return false;
+    }
+    ZVAL_DEREF(val);
+    if (Z_TYPE_P(val) != IS_STRING) {
+        pdo_clickhouse_error(dbh, nullptr, -1, "CLICKHOUSE_ATTR_QUERY_ID expects a string",
+                             "HY000");
+        return false;
+    }
+    auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
+    H->query_id.assign(Z_STRVAL_P(val), Z_STRLEN_P(val));
+    return true;
+}
+
+static void clickhouse_handle_persistent_shutdown(pdo_dbh_t *dbh)
+{
+    auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
+    if (H && dbh->refcount <= 2) {
+        clickhouse_detach_cursor(H);
+        if (H->client && H->client->IsSelecting()) {
+            try {
+                H->client->Cancel();
+            } catch (...) {
+                H->transport_failed = true;
+            }
+        }
+        H->query_id.clear();
+        H->stats.reset(H->query_id);
+    }
 }
 
 #if PHP_VERSION_ID < 80100
@@ -497,6 +626,13 @@ static zend_result clickhouse_handle_check_liveness(pdo_dbh_t *dbh)
 #endif
 {
     auto *H = static_cast<pdo_clickhouse_db_handle *>(dbh->driver_data);
+    if (H->transport_failed) {
+        return FAILURE;
+    }
+    /* Another PDO object may still be fetching from the same persistent handle. */
+    if (H->client->IsSelecting()) {
+        return SUCCESS;
+    }
     try {
         H->client->Ping();
         return SUCCESS;
@@ -532,7 +668,7 @@ const struct pdo_dbh_methods clickhouse_dbh_methods = {
     clickhouse_handle_get_attribute,  /* get_attribute */
     clickhouse_handle_check_liveness, /* check_liveness */
     NULL,                             /* get_driver_methods */
-    NULL,                             /* persistent_shutdown */
+    clickhouse_handle_persistent_shutdown,
     clickhouse_handle_in_transaction, /* in_transaction */
 #if PHP_VERSION_ID >= 80100
     NULL, /* get_gc */
@@ -554,6 +690,8 @@ static int pdo_clickhouse_handle_factory(pdo_dbh_t *dbh, zval *driver_options)
         {"client_key", NULL, 0},
         {"max_buffered_rows", nullptr, 0},
         {"max_buffered_bytes", nullptr, 0},
+        {"recv_timeout_ms", nullptr, 0},
+        {"send_timeout_ms", nullptr, 0},
     };
 
     php_pdo_parse_data_source(dbh->data_source, dbh->data_source_len, parsed,
@@ -571,22 +709,18 @@ static int pdo_clickhouse_handle_factory(pdo_dbh_t *dbh, zval *driver_options)
     const char *client_key_str = parsed[9].optval ? parsed[9].optval : nullptr;
     const char *max_buffered_rows_str = parsed[10].optval ? parsed[10].optval : nullptr;
     const char *max_buffered_bytes_str = parsed[11].optval ? parsed[11].optval : nullptr;
+    const char *recv_timeout_str = parsed[12].optval;
+    const char *send_timeout_str = parsed[13].optval;
+    size_t recv_timeout_ms = 0;
+    size_t send_timeout_ms = 0;
     const char *user = dbh->username ? dbh->username : "default";
     const char *pass = dbh->password ? dbh->password : "";
 
     /* Allocate the driver handle while respecting is_persistent. */
-    auto *H = static_cast<pdo_clickhouse_db_handle *>(
-        pecalloc(1, sizeof(pdo_clickhouse_db_handle), dbh->is_persistent));
-
-    /* Placement-new for C++ members */
-    new (&H->client) std::unique_ptr<clickhouse::Client>();
-    new (&H->options) std::unique_ptr<clickhouse::ClientOptions>();
-    new (&H->errmsg) std::string();
-    H->ssl_enabled = false;
+    auto *H = new (pemalloc(sizeof(pdo_clickhouse_db_handle), dbh->is_persistent))
+        pdo_clickhouse_db_handle{};
     H->max_buffered_rows = 1000000;
     H->max_buffered_bytes = size_t{64} * 1024 * 1024;
-    H->errcode = 0;
-
     dbh->driver_data = H;
 
     long port = 9000;
@@ -600,16 +734,29 @@ static int pdo_clickhouse_handle_factory(pdo_dbh_t *dbh, zval *driver_options)
     }
 
     if (max_buffered_rows_str &&
-        !clickhouse_parse_positive_size(max_buffered_rows_str, &H->max_buffered_rows)) {
+        !clickhouse_parse_size(max_buffered_rows_str, &H->max_buffered_rows)) {
         pdo_clickhouse_error(dbh, nullptr, -1, "Invalid ClickHouse max_buffered_rows option in DSN",
                              "08001");
         goto cleanup;
     }
 
     if (max_buffered_bytes_str &&
-        !clickhouse_parse_positive_size(max_buffered_bytes_str, &H->max_buffered_bytes)) {
+        !clickhouse_parse_size(max_buffered_bytes_str, &H->max_buffered_bytes)) {
         pdo_clickhouse_error(dbh, nullptr, -1,
                              "Invalid ClickHouse max_buffered_bytes option in DSN", "08001");
+        goto cleanup;
+    }
+
+    if (recv_timeout_str &&
+        !clickhouse_parse_size(recv_timeout_str, &recv_timeout_ms, 0, INT32_MAX)) {
+        pdo_clickhouse_error(dbh, nullptr, -1, "Invalid ClickHouse recv_timeout_ms option in DSN",
+                             "08001");
+        goto cleanup;
+    }
+    if (send_timeout_str &&
+        !clickhouse_parse_size(send_timeout_str, &send_timeout_ms, 0, INT32_MAX)) {
+        pdo_clickhouse_error(dbh, nullptr, -1, "Invalid ClickHouse send_timeout_ms option in DSN",
+                             "08001");
         goto cleanup;
     }
 
@@ -624,6 +771,8 @@ static int pdo_clickhouse_handle_factory(pdo_dbh_t *dbh, zval *driver_options)
         /* Parse timeout from driver_options if provided */
         zend_long timeout = pdo_attr_lval(driver_options, PDO_ATTR_TIMEOUT, 5);
         opts->SetConnectionConnectTimeout(std::chrono::seconds(timeout));
+        opts->SetConnectionRecvTimeout(std::chrono::milliseconds(recv_timeout_ms));
+        opts->SetConnectionSendTimeout(std::chrono::milliseconds(send_timeout_ms));
 
         /* Parse compression from DSN parameter */
         if (compression_str) {

@@ -27,6 +27,10 @@ if test "$PHP_PDO_CLICKHOUSE" != "no"; then
     AC_MSG_ERROR([ext-clickhouse headers not found. Install ext-clickhouse first or keep ../ext-clickhouse as a sibling checkout])
   fi
 
+  if test ! -f "$CLICKHOUSE_EXT_DIR/src/query_stats.h" || test ! -f "$CLICKHOUSE_EXT_DIR/src/block.h"; then
+    AC_MSG_ERROR([ext-clickhouse 1.6.4 or newer in the 1.6.x line is required])
+  fi
+
   PHP_ADD_INCLUDE([$CLICKHOUSE_EXT_DIR])
   PHP_ADD_INCLUDE([$CLICKHOUSE_CPP_DIR])
   PHP_ADD_INCLUDE([$CLICKHOUSE_CPP_DIR/contrib/absl])

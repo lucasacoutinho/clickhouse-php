@@ -6,7 +6,7 @@ on:
   pull_request:
 
 env:
-  EXT_CLICKHOUSE_REF: v1.6.3
+  EXT_CLICKHOUSE_REF: v1.6.4
 
 jobs:
   quality:
@@ -17,17 +17,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Checkout native dependency
-        run: |
-          git clone --branch "$EXT_CLICKHOUSE_REF" --depth=1 https://github.com/lucasacoutinho/ext-clickhouse.git ../ext-clickhouse
-          cd ../ext-clickhouse
-          git submodule sync --recursive
-          for attempt in 1 2 3; do
-            if git submodule update --init --force --depth=1 --recursive; then
-              exit 0
-            fi
-            sleep $((attempt * 10))
-          done
-          git submodule update --init --force --depth=1 --recursive
+        run: bash tools/ci/checkout-native.sh
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -97,17 +87,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Checkout native dependency
-        run: |
-          git clone --branch "$EXT_CLICKHOUSE_REF" --depth=1 https://github.com/lucasacoutinho/ext-clickhouse.git ../ext-clickhouse
-          cd ../ext-clickhouse
-          git submodule sync --recursive
-          for attempt in 1 2 3; do
-            if git submodule update --init --force --depth=1 --recursive; then
-              exit 0
-            fi
-            sleep $((attempt * 10))
-          done
-          git submodule update --init --force --depth=1 --recursive
+        run: bash tools/ci/checkout-native.sh
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -156,17 +136,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Checkout native dependency
-        run: |
-          git clone --branch "$EXT_CLICKHOUSE_REF" --depth=1 https://github.com/lucasacoutinho/ext-clickhouse.git ../ext-clickhouse
-          cd ../ext-clickhouse
-          git submodule sync --recursive
-          for attempt in 1 2 3; do
-            if git submodule update --init --force --depth=1 --recursive; then
-              exit 0
-            fi
-            sleep $((attempt * 10))
-          done
-          git submodule update --init --force --depth=1 --recursive
+        run: bash tools/ci/checkout-native.sh
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -263,17 +233,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Checkout native dependency
-        run: |
-          git clone --branch "$EXT_CLICKHOUSE_REF" --depth=1 https://github.com/lucasacoutinho/ext-clickhouse.git ../ext-clickhouse
-          cd ../ext-clickhouse
-          git submodule sync --recursive
-          for attempt in 1 2 3; do
-            if git submodule update --init --force --depth=1 --recursive; then
-              exit 0
-            fi
-            sleep $((attempt * 10))
-          done
-          git submodule update --init --force --depth=1 --recursive
+        run: bash tools/ci/checkout-native.sh
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

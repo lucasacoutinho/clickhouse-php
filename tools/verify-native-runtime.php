@@ -1,5 +1,6 @@
 <?php
 
+use ClickHouse\Driver\Client;
 use ClickHouse\Driver\ClientOptions;
 use ClickHouse\Driver\Column;
 use ClickHouse\Driver\Exception\ValidationException;
@@ -7,6 +8,16 @@ use ClickHouse\Driver\Type;
 
 if (!extension_loaded('clickhouse')) {
     throw new RuntimeException('The native clickhouse extension is not loaded');
+}
+
+foreach (['beginSelect', 'nextBlock', 'cancel', 'isSelecting', 'getLastQueryStats'] as $method) {
+    if (!method_exists(Client::class, $method)) {
+        throw new RuntimeException("The native ClickHouse client is missing {$method}()");
+    }
+}
+
+if (Column::create('Decimal(5,2)', ['123'])->at(0) !== '123.00') {
+    throw new RuntimeException('The native ClickHouse extension misinterprets whole decimal units');
 }
 
 $constructor = new ReflectionMethod(ClientOptions::class, '__construct');
@@ -35,6 +46,12 @@ foreach ($nativeTypeIds as $name => $expectedId) {
 }
 
 $invalidValues = [
+    'Decimal256 wire width' => static function () {
+        Column::create('Decimal(39,2)', []);
+    },
+    'Decimal excess scale' => static function () {
+        Column::create('Decimal(5,2)', ['1.239']);
+    },
     'Decimal precision overflow' => static function () {
         Column::create('Decimal(9,0)', ['3000000000']);
     },

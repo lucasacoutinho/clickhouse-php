@@ -2,6 +2,7 @@
 
 /* ext-clickhouse type conversion functions */
 #include "src/column_convert.h"
+#include "clickhouse/exceptions.h"
 #include "clickhouse/base/output.h"
 #include "clickhouse/columns/array.h"
 #include "clickhouse/columns/map.h"
@@ -238,6 +239,15 @@ static void clickhouse_restore_param_state(struct pdo_bound_param_data *param,
 static void clickhouse_stmt_set_column_count(pdo_stmt_t *stmt, int column_count)
 {
 #if PHP_VERSION_ID < 80000
+    if (stmt->columns && stmt->column_count != column_count) {
+        for (int i = 0; i < stmt->column_count; ++i) {
+            if (stmt->columns[i].name) {
+                zend_string_release(stmt->columns[i].name);
+            }
+        }
+        efree(stmt->columns);
+        stmt->columns = nullptr;
+    }
     stmt->column_count = column_count;
 #else
     php_pdo_stmt_set_column_count(stmt, column_count);
@@ -253,97 +263,104 @@ static void clickhouse_stmt_clear_results(pdo_stmt_t *stmt)
     S->total_rows = 0;
     S->current_block = 0;
     S->rows_fetched_in_block = 0;
-    S->affected_rows = 0;
-    S->executed = false;
     stmt->row_count = 0;
     clickhouse_stmt_set_column_count(stmt, 0);
+    // Ask PDO to describe the new header even if the user calls getColumnMeta()
+    // before the first fetch on a re-executed statement.
+    stmt->executed = 0;
 }
 
-static size_t clickhouse_skip_sql_trivia(const std::string &sql, size_t pos)
+static void clickhouse_stmt_finish(pdo_stmt_t *stmt)
 {
-    while (pos < sql.size()) {
-        while (pos < sql.size() && std::isspace(static_cast<unsigned char>(sql[pos]))) {
-            pos++;
-        }
+    auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
+    S->H->active_stmt = nullptr;
+    S->active = false;
+    S->stats = S->H->stats;
+    stmt->row_count =
+        pdo_clickhouse_row_count(S->col_names.empty() ? S->stats.written_rows : S->total_rows);
+}
 
-        if (sql.compare(pos, 2, "/*") == 0) {
-            size_t end = sql.find("*/", pos + 2);
-            if (end == std::string::npos) {
-                return sql.size();
-            }
-            pos = end + 2;
-            continue;
-        }
-
-        if (sql.compare(pos, 2, "--") == 0 || sql[pos] == '#') {
-            size_t end = sql.find_first_of("\r\n", pos + (sql[pos] == '#' ? 1 : 2));
-            if (end == std::string::npos) {
-                return sql.size();
-            }
-            pos = end + 1;
-            continue;
-        }
-
-        break;
+static bool clickhouse_stmt_cancel(pdo_stmt_t *stmt)
+{
+    auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
+    if (!S->active) {
+        return true;
     }
 
-    return pos;
-}
-
-static bool clickhouse_sql_keyword_at(const std::string &sql, size_t pos, const char *keyword)
-{
-    size_t length = strlen(keyword);
-    if (pos + length > sql.size())
-        return false;
-
-    for (size_t i = 0; i < length; ++i) {
-        if (std::toupper(static_cast<unsigned char>(sql[pos + i])) != keyword[i]) {
+    /* NextBlock resets the native state on failure. Cancel drains any pending response. */
+    if (S->H->client->IsSelecting()) {
+        try {
+            S->H->client->Cancel();
+        } catch (const std::exception &e) {
+            clickhouse_stmt_finish(stmt);
+            pdo_clickhouse_exception(stmt->dbh, stmt, e);
             return false;
         }
     }
-
-    if (pos + length < sql.size()) {
-        unsigned char next = static_cast<unsigned char>(sql[pos + length]);
-        if (std::isalnum(next) || next == '_') {
-            return false;
-        }
-    }
-
+    clickhouse_stmt_finish(stmt);
     return true;
-}
-
-static bool clickhouse_query_returns_rows(const std::string &sql)
-{
-    size_t pos = clickhouse_skip_sql_trivia(sql, 0);
-
-    while (pos < sql.size() && sql[pos] == '(') {
-        pos = clickhouse_skip_sql_trivia(sql, pos + 1);
-    }
-
-    static constexpr const char *result_keywords[] = {
-        "SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "EXISTS", "WITH",
-    };
-    for (const char *keyword : result_keywords) {
-        if (clickhouse_sql_keyword_at(sql, pos, keyword)) {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 static int clickhouse_stmt_dtor(pdo_stmt_t *stmt)
 {
     auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
     if (S) {
-        S->blocks.~vector();
-        S->col_names.~vector();
-        S->col_type_names.~vector();
-        S->errmsg.~basic_string();
+        clickhouse_stmt_cancel(stmt);
+        S->~pdo_clickhouse_stmt();
         efree(S);
         stmt->driver_data = nullptr;
     }
     return 1;
+}
+
+/* A header with no rows still describes the result, including an empty SELECT. */
+static bool clickhouse_stmt_next_block(pdo_stmt_t *stmt, clickhouse_result_budget *budget)
+{
+    auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
+    auto block = S->H->client->NextBlock();
+    if (!block) {
+        clickhouse_stmt_finish(stmt);
+        return false;
+    }
+
+    const size_t columns = block->GetColumnCount();
+    if (S->col_names.empty()) {
+        for (size_t c = 0; c < columns; ++c) {
+            const auto &name = block->GetColumnName(c);
+            const auto type_name = (*block)[c]->Type()->GetName();
+            if (budget && (!budget->consume(name.size()) || !budget->consume(type_name.size()))) {
+                throw clickhouse::ValidationError("ClickHouse result exceeds max_buffered_bytes");
+            }
+            S->col_names.push_back(name);
+            S->col_type_names.push_back(type_name);
+        }
+        clickhouse_stmt_set_column_count(stmt, static_cast<int>(columns));
+    }
+
+    const size_t rows = block->GetRowCount();
+    if (!rows) {
+        return true;
+    }
+    if (budget) {
+        const size_t limit = S->H->max_buffered_rows;
+        if (rows > limit || S->total_rows > limit - rows) {
+            throw clickhouse::ValidationError("ClickHouse result exceeds max_buffered_rows");
+        }
+        S->total_rows += rows;
+    }
+    pdo_clickhouse_result_block stored{rows, {}};
+    stored.columns.reserve(columns);
+    for (size_t c = 0; c < columns; ++c) {
+        stored.columns.push_back((*block)[c]);
+        if (budget) {
+            budget->consume_column(stored.columns.back());
+            if (budget->exceeded()) {
+                throw clickhouse::ValidationError("ClickHouse result exceeds max_buffered_bytes");
+            }
+        }
+    }
+    S->blocks.push_back(std::move(stored));
+    return true;
 }
 
 static int clickhouse_stmt_execute(pdo_stmt_t *stmt)
@@ -351,8 +368,12 @@ static int clickhouse_stmt_execute(pdo_stmt_t *stmt)
     auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
     auto *H = S->H;
 
-    clickhouse_stmt_clear_results(stmt);
     pdo_clickhouse_clear_error(stmt->dbh, stmt);
+    const bool closed = clickhouse_stmt_cancel(stmt);
+    clickhouse_stmt_clear_results(stmt);
+    if (!closed || !pdo_clickhouse_ready(stmt->dbh, stmt)) {
+        return 0;
+    }
 
     /* Use the active query string (PDO may have rewritten placeholders) */
 #if PHP_VERSION_ID < 80100
@@ -366,98 +387,27 @@ static int clickhouse_stmt_execute(pdo_stmt_t *stmt)
                                                : ZSTR_LEN(stmt->query_string);
 #endif
 
-    std::string query_str(sql, sql_len);
-
-    bool is_select = clickhouse_query_returns_rows(query_str);
-    const char *limit_error = nullptr;
-
     try {
-        if (is_select) {
-            /* SELECT: buffer all blocks */
-            bool schema_recorded = false;
-            clickhouse_result_budget budget(H->max_buffered_bytes);
+        H->stats.reset(S->query_id ? *S->query_id : H->query_id);
+        clickhouse::Query query(std::string(sql, sql_len), H->stats.query_id);
+        H->stats.attach(query);
+        H->client->BeginExecute(query);
+        H->active_stmt = S;
+        S->active = true;
 
-            clickhouse::Query q(query_str);
-            q.OnDataCancelable([&](const clickhouse::Block &block) {
-                if (limit_error) {
-                    return false;
-                }
-                if (!schema_recorded && block.GetColumnCount() > 0) {
-                    schema_recorded = true;
-                    for (size_t c = 0; c < block.GetColumnCount(); ++c) {
-                        const auto type_name = block[c]->Type()->GetName();
-                        if (!budget.consume(block.GetColumnName(c).size()) ||
-                            !budget.consume(type_name.size())) {
-                            limit_error = "ClickHouse result exceeds max_buffered_bytes";
-                            return false;
-                        }
-                        S->col_names.push_back(block.GetColumnName(c));
-                        S->col_type_names.push_back(type_name);
-                    }
-                    clickhouse_stmt_set_column_count(stmt,
-                                                     static_cast<int>(block.GetColumnCount()));
-                }
-
-                if (block.GetRowCount() == 0)
-                    return true;
-
-                size_t rows = block.GetRowCount();
-                if (rows > H->max_buffered_rows || S->total_rows > H->max_buffered_rows - rows) {
-                    limit_error = "ClickHouse result exceeds max_buffered_rows";
-                    return false;
-                }
-                pdo_clickhouse_result_block stored{rows, {}};
-                stored.columns.reserve(block.GetColumnCount());
-                for (size_t c = 0; c < block.GetColumnCount(); ++c) {
-                    stored.columns.push_back(block[c]);
-                    budget.consume_column(stored.columns.back());
-                    if (budget.exceeded()) {
-                        limit_error = "ClickHouse result exceeds max_buffered_bytes";
-                        return false;
-                    }
-                }
-                S->total_rows += rows;
-                S->blocks.push_back(std::move(stored));
-                return true;
-            });
-
-            H->client->Execute(q);
-            if (limit_error) {
-                clickhouse_stmt_clear_results(stmt);
-                pdo_clickhouse_error(stmt->dbh, stmt, -1, limit_error, "HY000");
-                return 0;
-            }
-
-            if (!schema_recorded) {
-                clickhouse_stmt_set_column_count(stmt, 0);
-            }
-            stmt->row_count = static_cast<zend_long>(S->total_rows);
-            pdo_clickhouse_clear_error(stmt->dbh, stmt);
-
+        if (S->streaming) {
+            clickhouse_stmt_next_block(stmt, nullptr);
         } else {
-            /* Non-SELECT: execute as text */
-            clickhouse::Query q(query_str);
-            q.OnProgress([&](const clickhouse::Progress &p) {
-                pdo_clickhouse_accumulate_written_rows(S->affected_rows, p.written_rows);
-            });
-            H->client->Execute(q);
-
-            clickhouse_stmt_set_column_count(stmt, 0);
-            stmt->row_count = S->affected_rows;
-            pdo_clickhouse_clear_error(stmt->dbh, stmt);
+            clickhouse_result_budget budget(H->max_buffered_bytes);
+            while (clickhouse_stmt_next_block(stmt, &budget)) {
+            }
         }
-
-        S->executed = true;
         return 1;
-
-    } catch (const clickhouse::ServerException &e) {
-        clickhouse_stmt_clear_results(stmt);
-        pdo_clickhouse_error(stmt->dbh, stmt, limit_error ? -1 : e.GetCode(),
-                             limit_error ? limit_error : e.what(), "HY000");
-        return 0;
     } catch (const std::exception &e) {
+        clickhouse_stmt_cancel(stmt);
         clickhouse_stmt_clear_results(stmt);
-        pdo_clickhouse_error(stmt->dbh, stmt, -1, limit_error ? limit_error : e.what(), "HY000");
+        S->stats = H->stats;
+        pdo_clickhouse_exception(stmt->dbh, stmt, e);
         return 0;
     }
 }
@@ -466,14 +416,42 @@ static int clickhouse_stmt_fetch(pdo_stmt_t *stmt, enum pdo_fetch_orientation or
 {
     auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
 
-    if (ori != PDO_FETCH_ORI_NEXT || S->current_block >= S->blocks.size())
+    if (ori != PDO_FETCH_ORI_NEXT) {
         return 0;
-
-    if (S->rows_fetched_in_block == S->blocks[S->current_block].rows) {
-        ++S->current_block;
-        S->rows_fetched_in_block = 0;
-        if (S->current_block == S->blocks.size())
+    }
+    if (S->streaming) {
+        if (!S->active) {
             return 0;
+        }
+        if (!S->blocks.empty() && S->rows_fetched_in_block == S->blocks.front().rows) {
+            S->blocks.clear();
+            S->rows_fetched_in_block = 0;
+        }
+        try {
+            while (S->blocks.empty()) {
+                if (!clickhouse_stmt_next_block(stmt, nullptr)) {
+                    return 0;
+                }
+            }
+        } catch (const std::exception &e) {
+            clickhouse_stmt_cancel(stmt);
+            pdo_clickhouse_exception(stmt->dbh, stmt, e);
+            return 0;
+        }
+        if (S->total_rows < static_cast<size_t>(ZEND_LONG_MAX)) {
+            ++S->total_rows;
+        }
+    } else {
+        if (S->current_block >= S->blocks.size()) {
+            return 0;
+        }
+        if (S->rows_fetched_in_block == S->blocks[S->current_block].rows) {
+            ++S->current_block;
+            S->rows_fetched_in_block = 0;
+            if (S->current_block == S->blocks.size()) {
+                return 0;
+            }
+        }
     }
 
     ++S->rows_fetched_in_block;
@@ -502,7 +480,7 @@ static int clickhouse_stmt_read_col_zval(pdo_stmt_t *stmt, int colno, zval *resu
 {
     auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
 
-    if (S->rows_fetched_in_block == 0 || colno < 0)
+    if (S->rows_fetched_in_block == 0 || S->current_block >= S->blocks.size() || colno < 0)
         return 0;
 
     const auto &block = S->blocks[S->current_block];
@@ -510,9 +488,21 @@ static int clickhouse_stmt_read_col_zval(pdo_stmt_t *stmt, int colno, zval *resu
     if (static_cast<size_t>(colno) >= block.columns.size())
         return 0;
 
-    php_clickhouse_column_to_zval(block.columns[static_cast<size_t>(colno)],
-                                  S->rows_fetched_in_block - 1, result);
-    return 1;
+    ZVAL_NULL(result);
+    try {
+        php_clickhouse_column_to_zval(block.columns[static_cast<size_t>(colno)],
+                                      S->rows_fetched_in_block - 1, result);
+        if (!EG(exception)) {
+            return 1;
+        }
+        clickhouse_stmt_cancel(stmt);
+    } catch (const std::exception &e) {
+        clickhouse_stmt_cancel(stmt);
+        pdo_clickhouse_exception(stmt->dbh, stmt, e);
+    }
+    zval_ptr_dtor(result);
+    ZVAL_NULL(result);
+    return 0;
 }
 
 #if PHP_VERSION_ID < 80100
@@ -535,6 +525,7 @@ static int clickhouse_stmt_get_col(pdo_stmt_t *stmt, int colno, char **ptr, size
 
     if (Z_TYPE(result) == IS_ARRAY) {
         zval_ptr_dtor(&result);
+        clickhouse_stmt_cancel(stmt);
         pdo_clickhouse_error(stmt->dbh, stmt, -1,
                              "Complex ClickHouse values require PHP 8.1 or newer PDO fetch "
                              "support; PHP 7.4 and 8.0 cannot return arrays from PDO drivers",
@@ -624,6 +615,26 @@ static int clickhouse_stmt_param_hook(pdo_stmt_t *stmt, struct pdo_bound_param_d
     return 1;
 }
 
+static int clickhouse_stmt_get_attribute(pdo_stmt_t *stmt, zend_long attr, zval *val)
+{
+    auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
+    switch (attr) {
+    case PDO_CLICKHOUSE_ATTR_STREAMING:
+        ZVAL_BOOL(val, S->streaming);
+        return 1;
+    case PDO_CLICKHOUSE_ATTR_QUERY_ID: {
+        const auto &id = S->query_id ? *S->query_id : S->H->query_id;
+        ZVAL_STRINGL(val, id.data(), id.size());
+        return 1;
+    }
+    case PDO_CLICKHOUSE_ATTR_QUERY_STATS:
+        (S->active ? S->H->stats : S->stats).to_zval(val);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int clickhouse_stmt_get_column_meta(pdo_stmt_t *stmt, zend_long colno, zval *return_value)
 {
     auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
@@ -644,13 +655,14 @@ static int clickhouse_stmt_get_column_meta(pdo_stmt_t *stmt, zend_long colno, zv
 static int clickhouse_stmt_cursor_closer(pdo_stmt_t *stmt)
 {
     auto *S = static_cast<pdo_clickhouse_stmt *>(stmt->driver_data);
+    const bool closed = clickhouse_stmt_cancel(stmt);
     S->blocks.clear();
     S->col_names.clear();
     S->col_type_names.clear();
     S->total_rows = 0;
     S->current_block = 0;
     S->rows_fetched_in_block = 0;
-    return 1;
+    return closed ? 1 : 0;
 }
 
 const struct pdo_stmt_methods clickhouse_stmt_methods = {
@@ -661,7 +673,7 @@ const struct pdo_stmt_methods clickhouse_stmt_methods = {
     clickhouse_stmt_get_col,
     clickhouse_stmt_param_hook,
     NULL, /* set_attribute */
-    NULL, /* get_attribute */
+    clickhouse_stmt_get_attribute,
     clickhouse_stmt_get_column_meta,
     NULL, /* next_rowset */
     clickhouse_stmt_cursor_closer,

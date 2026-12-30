@@ -13,7 +13,7 @@ RUN . /etc/os-release \
 
 WORKDIR /build
 ARG EXT_CLICKHOUSE_REPOSITORY=https://github.com/lucasacoutinho/ext-clickhouse.git
-ARG EXT_CLICKHOUSE_REF=v1.6.3
+ARG EXT_CLICKHOUSE_REF=v1.6.4
 COPY tools/verify-native-runtime.php /build/verify-native-runtime.php
 
 # Build ext-clickhouse first (pdo_clickhouse depends on it)
@@ -54,4 +54,6 @@ RUN cp /tmp/pdo_clickhouse.so $(php -r 'echo ini_get("extension_dir");')/ \
     && rm /tmp/pdo_clickhouse.so \
     && docker-php-ext-enable pdo_clickhouse
 
-RUN php -m | grep -E "clickhouse|pdo_clickhouse"
+RUN php -r 'exit(phpversion("clickhouse") === phpversion("pdo_clickhouse") \
+    && function_exists("pdo_clickhouse_insert_block") \
+    && in_array("clickhouse", PDO::getAvailableDrivers(), true) ? 0 : 1);'
