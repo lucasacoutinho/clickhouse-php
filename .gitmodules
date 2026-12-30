@@ -1,0 +1,3 @@
+[submodule "clickhouse-cpp"]
+	path = native/ext-clickhouse/clickhouse-cpp
+	url = https://github.com/ClickHouse/clickhouse-cpp.git
