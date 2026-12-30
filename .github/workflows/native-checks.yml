@@ -1,23 +1,23 @@
-name: CI
+name: Driver checks
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
 
-env:
-  EXT_CLICKHOUSE_REF: v1.6.4
+permissions:
+  contents: read
 
 jobs:
   quality:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native/ext-clickhouse
 
     steps:
-      - name: Checkout PDO extension
-        uses: actions/checkout@v7
-
-      - name: Checkout native dependency
-        run: bash tools/ci/checkout-native.sh
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -32,10 +32,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-format clang-tidy
 
-      - name: Check C/C++ formatting
+      - name: Check native C/C++ formatting
+        run: |
+          git ls-files '*.cpp' '*.h' \
+            | grep -Ev '^(clickhouse-cpp|build)/' \
+            | grep -Ev '^(clickhouse_arginfo.h|src/error_codes.cpp)$' \
+            | xargs clang-format --dry-run --Werror
+
+      - name: Run native clang-tidy
+        run: |
+          phpize
+          ./configure --enable-clickhouse
+          php_includes="$(php-config --includes)"
+          common_args="-std=c++17 -DHAVE_CONFIG_H=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 \
+            -DCH_USE_ABSEIL_FOR_BIGNUM=1 -DCH_MAP_BOOL_TO_UINT8=0 -DCH_NON_OPTIONAL_CURRENT_ENDPOINT=0 \
+            -I. -Iclickhouse-cpp -Iclickhouse-cpp/contrib/absl \
+            -Iclickhouse-cpp/clickhouse/cityhash -Iclickhouse-cpp/contrib/lz4/lz4 \
+            -Iclickhouse-cpp/contrib/zstd/zstd $php_includes"
+          git ls-files '*.cpp' \
+            | grep -Ev '^(clickhouse-cpp|build)/' \
+            | grep -Ev '^src/error_codes.cpp$' \
+            | while read -r file; do clang-tidy --quiet "$file" -- $common_args; done
+
+      - name: Check PDO C/C++ formatting
+        working-directory: native/ext-clickhouse-pdo
         run: git ls-files '*.cpp' '*.h' | xargs clang-format --dry-run --Werror
 
-      - name: Run clang-tidy
+      - name: Run PDO clang-tidy
+        working-directory: native/ext-clickhouse-pdo
         run: |
           phpize
           ./configure --enable-pdo-clickhouse
@@ -53,6 +77,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        driver: [ext-clickhouse, ext-clickhouse-pdo]
+        php-version: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
         include:
           - php-version: '7.4'
             sanitizer: ubsan
@@ -83,29 +109,27 @@ jobs:
           --health-retries 10
 
     steps:
-      - name: Checkout PDO extension
-        uses: actions/checkout@v7
-
-      - name: Checkout native dependency
-        run: bash tools/ci/checkout-native.sh
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Build sanitizer PHP and PDO image
+      - name: Build sanitizer PHP and driver image
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: tools/ci/Dockerfile.sanitizer
-          build-contexts: |
-            native=../ext-clickhouse
+          context: native/${{ matrix.driver }}
+          file: native/${{ matrix.driver }}/tools/ci/Dockerfile.sanitizer
+          build-contexts: ${{ matrix.driver == 'ext-clickhouse-pdo' && 'native=native/ext-clickhouse' || '' }}
           load: true
           build-args: |
             PHP_VERSION=${{ matrix.php-version }}
             SANITIZER=${{ matrix.sanitizer }}
-          cache-from: type=gha,scope=pdo-transactions-sanitizer-${{ matrix.php-version }}
-          cache-to: type=gha,mode=max,scope=pdo-transactions-sanitizer-${{ matrix.php-version }}
-          tags: clickhouse-pdo-sanitizer:${{ matrix.php-version }}
+          cache-from: type=gha,scope=${{ matrix.driver }}-sanitizer-${{ matrix.php-version }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.driver }}-sanitizer-${{ matrix.php-version }}
+          tags: ${{ matrix.driver }}-sanitizer:${{ matrix.php-version }}
 
       - name: Run sanitizer tests
         env:
@@ -115,10 +139,41 @@ jobs:
           timeout 180s docker run --rm --network host \
             -e CLICKHOUSE_HOST \
             -e CLICKHOUSE_PORT \
-            "clickhouse-pdo-sanitizer:${{ matrix.php-version }}"
+            "${{ matrix.driver }}-sanitizer:${{ matrix.php-version }}"
+
+  time64-386:
+    # The Ubuntu 26.04 Docker profile blocks networking in i386 glibc containers.
+    # https://github.com/actions/runner-images/issues/14790
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Run current 32-bit Time64 proof
+        env:
+          TIME64_EVIDENCE_DIR: ${{ runner.temp }}/clickhouse-time64
+        run: native/ext-clickhouse/tools/32bit-time64.sh
+
+      - name: Upload 32-bit Time64 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ext-clickhouse-time64-i386
+          path: ${{ runner.temp }}/clickhouse-time64
+          if-no-files-found: error
 
   coverage:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [ext-clickhouse, ext-clickhouse-pdo]
+    defaults:
+      run:
+        working-directory: native/${{ matrix.driver }}
 
     services:
       clickhouse:
@@ -132,11 +187,10 @@ jobs:
           --health-retries 10
 
     steps:
-      - name: Checkout PDO extension
-        uses: actions/checkout@v7
-
-      - name: Checkout native dependency
-        run: bash tools/ci/checkout-native.sh
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -152,6 +206,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends lcov
 
       - name: Build native dependency
+        if: matrix.driver == 'ext-clickhouse-pdo'
         run: |
           cd ../ext-clickhouse
           phpize
@@ -159,14 +214,14 @@ jobs:
           make -j"$(nproc)"
           sudo make install
 
-      - name: Build PDO driver with coverage
+      - name: Build driver with coverage
         run: |
           phpize
           coverage_flags="--coverage -O0 -g"
           CFLAGS="$coverage_flags" \
           CXXFLAGS="$coverage_flags" \
           LDFLAGS="--coverage" \
-            ./configure --enable-pdo-clickhouse
+            ./configure
           make -j"$(nproc)"
 
       - name: Run tests
@@ -174,6 +229,11 @@ jobs:
           CLICKHOUSE_HOST: 127.0.0.1
           CLICKHOUSE_PORT: '9000'
         run: |
+          if [[ "${{ matrix.driver }}" == ext-clickhouse ]]; then
+            TEST_PHP_EXECUTABLE="$(command -v php)" \
+              php -n run-tests.php -n -d extension=modules/clickhouse.so --show-diff -q tests/*.phpt
+            exit
+          fi
           pdo_args=()
           if ! php -n -m | grep -q '^PDO$'; then
             pdo_args=(-d extension=pdo)
@@ -184,7 +244,12 @@ jobs:
       - name: Generate coverage report
         run: |
           lcov --capture --directory . --output-file coverage.raw.info
-          lcov --extract coverage.raw.info "$(pwd)/*.cpp" --output-file coverage.info
+          if [[ "${{ matrix.driver }}" == ext-clickhouse ]]; then
+            lcov --extract coverage.raw.info "$PWD/*.cpp" "$PWD/src/*" \
+              --exclude "$PWD/clickhouse-cpp/*" --output-file coverage.info
+          else
+            lcov --extract coverage.raw.info "$PWD/*.cpp" --output-file coverage.info
+          fi
           genhtml coverage.info --output-directory coverage-html
 
       - name: Publish coverage summary
@@ -200,79 +265,7 @@ jobs:
       - name: Upload coverage report
         uses: actions/upload-artifact@v7
         with:
-          name: ext-clickhouse-pdo-coverage
+          name: ${{ matrix.driver }}-coverage
           path: |
-            coverage.info
-            coverage-html/
-
-  build-and-test:
-    runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        php-version: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
-        phpts: [nts]
-        include:
-          - php-version: '8.6'
-            phpts: ts
-
-    services:
-      clickhouse:
-        image: clickhouse/clickhouse-server:24
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd "clickhouse-client --query 'SELECT 1'"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    steps:
-      - name: Checkout PDO extension
-        uses: actions/checkout@v7
-
-      - name: Checkout native dependency
-        run: bash tools/ci/checkout-native.sh
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        env:
-          phpts: ${{ matrix.phpts }}
-        with:
-          php-version: ${{ matrix.php-version }}
-          tools: phpize
-          extensions: pdo
-          coverage: none
-
-      - name: Build ext-clickhouse (dependency)
-        run: |
-          cd ../ext-clickhouse
-          phpize
-          ./configure --enable-clickhouse
-          make -j$(nproc)
-          sudo make install
-
-      - name: Build pdo_clickhouse
-        run: |
-          phpize
-          ./configure --enable-pdo-clickhouse
-          make -j$(nproc)
-
-      - name: Run tests
-        env:
-          CLICKHOUSE_HOST: 127.0.0.1
-          CLICKHOUSE_PORT: '9000'
-        run: |
-          pdo_args=()
-          if ! php -n -m | grep -q '^PDO$'; then
-            pdo_args=(-d extension=pdo)
-          fi
-          php -n "${pdo_args[@]}" -d extension=clickhouse -d extension=modules/pdo_clickhouse.so \
-            -r 'exit(in_array("clickhouse", PDO::getAvailableDrivers(), true) ? 0 : 1);'
-          TEST_PHP_EXECUTABLE=$(which php) \
-            php -n run-tests.php -n \
-            "${pdo_args[@]}" \
-            -d extension=clickhouse \
-            -d extension=modules/pdo_clickhouse.so \
-            --show-diff -q tests/*.phpt
+            native/${{ matrix.driver }}/coverage.info
+            native/${{ matrix.driver }}/coverage-html/
