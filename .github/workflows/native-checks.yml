@@ -163,7 +163,7 @@ jobs:
 
       - name: Upload 32-bit Time64 evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ext-clickhouse-time64-i386
           path: ${{ runner.temp }}/clickhouse-time64
