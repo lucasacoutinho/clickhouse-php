@@ -113,7 +113,7 @@ def validate(source, requested):
                 f"Check the PIE download method for {slug}",
             )
             require(
-                f"php_{module}-$version-src.tgz" in read(key, ".github/workflows/release-source.yml"),
+                f"php_{module}-$GITHUB_REF_NAME-src.tgz" in read(key, ".github/workflows/release-source.yml"),
                 f"Wrong PIE archive for {slug}",
             )
         if key in ("pdo", "laravel"):

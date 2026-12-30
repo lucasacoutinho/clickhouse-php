@@ -6,15 +6,16 @@ updates one GitHub distribution repository.
 
 | Selection | Distribution repository | Release output |
 | --- | --- | --- |
-| `native` | [ext-clickhouse](https://github.com/lucasacoutinho/ext-clickhouse) | `php_clickhouse-X.Y.Z-src.tgz` including the pinned C++ source, and native images |
-| `pdo` | [ext-clickhouse-pdo](https://github.com/lucasacoutinho/ext-clickhouse-pdo) | `php_pdo_clickhouse-X.Y.Z-src.tgz` and PDO images built with the matching native tag |
+| `native` | [ext-clickhouse](https://github.com/lucasacoutinho/ext-clickhouse) | `php_clickhouse-vX.Y.Z-src.tgz` including the pinned C++ source, and native images |
+| `pdo` | [ext-clickhouse-pdo](https://github.com/lucasacoutinho/ext-clickhouse-pdo) | `php_pdo_clickhouse-vX.Y.Z-src.tgz` and PDO images built with the matching native tag |
 | `laravel` | [clickhouse-laravel](https://github.com/lucasacoutinho/clickhouse-laravel) | `clickhouse-laravel-vX.Y.Z.zip` and its SHA-256 checksum |
 
 [Packagist](https://packagist.org/about) reads a root `composer.json` and
 the Git tags for that package. Keep the existing Packagist connections to
 the three mirrors. Each extension's release workflow attaches its own
 [PIE source archive](https://github.com/php/pie/blob/1.7.x/docs/extension-maintainers.md)
-to the corresponding GitHub release.
+to the corresponding GitHub release. PIE looks up the full tag, including the
+leading `v`, in the archive name.
 
 ## One-time setup
 
@@ -37,6 +38,16 @@ to the corresponding GitHub release.
    [built-in token](https://docs.github.com/en/actions/concepts/security/github_token)
    is scoped to that repository. Only the publishing step receives the
    distribution token.
+
+## Update the C++ client
+
+Prefer an upstream tag for `native/ext-clickhouse/clickhouse-cpp`. For a
+commit after a tag, document which fixes require it and run the full PHP
+matrix. Rebuild both drivers together. They share the Abseil-backed integer,
+Bool, and endpoint types selected by the native build flags.
+
+A dependency fix can ship in a patch. Use a minor version for changes to
+protocol, type, or TLS behavior. Use a major version for PHP API or ABI breaks.
 
 ## Prepare a version
 
