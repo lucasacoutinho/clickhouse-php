@@ -20,6 +20,7 @@
     </projectFiles>
     <stubs>
         <file name="tests/clickhouse.stub"/>
+        <file name="tests/laravel-schema.stub"/>
     </stubs>
     <issueHandlers>
         <!-- #[Override] is only available from PHP 8.3; the package supports PHP 8.2. -->

@@ -53,8 +53,6 @@ class ClickHouseBlueprint extends Blueprint
      *
      * @param  string  $engine  e.g. 'MergeTree()', 'ReplacingMergeTree(ver)',
      *                          'SummingMergeTree(amount)', 'Memory', 'Log'
-     *
-     * @psalm-suppress ImplementedReturnTypeMismatch Laravel documents engine() as a magic void method.
      */
     public function engine($engine): static
     {
