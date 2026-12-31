@@ -1,8 +1,20 @@
 # Install ClickHouse for PHP
 
 Use the [PHP image](#use-the-php-image) to try the drivers in Docker.
-To add them to an existing PHP installation, [build the extensions](#build-the-extensions).
+For an existing PHP installation, use [PIE](#install-with-pie) or
+[build the extensions](#build-the-extensions).
 Laravel needs both `clickhouse` and `pdo_clickhouse`.
+
+## Install with PIE
+
+Install the native extension first. Run the second command for PDO or Laravel.
+
+```bash
+pie install lucasacoutinho/ext-clickhouse:1.6.4
+pie install lucasacoutinho/ext-clickhouse-pdo:1.6.4
+```
+
+Check the loaded modules with `php --ri clickhouse` and `php --ri pdo_clickhouse`.
 
 ## Use the PHP image
 
@@ -10,7 +22,7 @@ The PDO image includes the native extension. Check the loaded driver with
 the PHP CLI.
 
 ```bash
-docker run --rm ghcr.io/lucasacoutinho/ext-clickhouse-pdo:php8.5-v1.6.3 php --ri pdo_clickhouse
+docker run --rm ghcr.io/lucasacoutinho/ext-clickhouse-pdo:php8.5-v1.6.4 php --ri pdo_clickhouse
 ```
 
 If you already run ClickHouse in a container named `clickhouse`, save the
@@ -20,7 +32,7 @@ can connect to `127.0.0.1:9000`.
 
 ```bash
 docker run --rm -i --network container:clickhouse \
-  ghcr.io/lucasacoutinho/ext-clickhouse-pdo:php8.5-v1.6.3 php < query.php
+  ghcr.io/lucasacoutinho/ext-clickhouse-pdo:php8.5-v1.6.4 php < query.php
 ```
 
 ## Build the extensions
@@ -30,13 +42,12 @@ Autoconf, Make, a C++17 compiler, pkg-config, and OpenSSL development headers.
 If you have multiple PHP installations, check that `php-config --version`
 matches the PHP version that runs your application.
 
-The v1.6.3 release archives have filenames that PIE cannot resolve. Download
-them directly from GitHub. The native archive includes the C++ client.
+The native archive includes the C++ client.
 
 ```bash
-curl -fLO https://github.com/lucasacoutinho/ext-clickhouse/releases/download/v1.6.3/php_clickhouse-1.6.3-src.tgz
-tar xzf php_clickhouse-1.6.3-src.tgz
-cd clickhouse-1.6.3
+curl -fLO https://github.com/lucasacoutinho/ext-clickhouse/releases/download/v1.6.4/php_clickhouse-v1.6.4-src.tgz
+tar xzf php_clickhouse-v1.6.4-src.tgz
+cd clickhouse-1.6.4
 phpize
 ./configure --enable-clickhouse
 make
@@ -48,9 +59,9 @@ For PDO or Laravel, build the PDO driver next. It uses the headers installed
 in the previous step.
 
 ```bash
-curl -fLO https://github.com/lucasacoutinho/ext-clickhouse-pdo/releases/download/v1.6.3/pdo_clickhouse-1.6.3-src.tgz
-tar xzf pdo_clickhouse-1.6.3-src.tgz
-cd pdo_clickhouse-1.6.3
+curl -fLO https://github.com/lucasacoutinho/ext-clickhouse-pdo/releases/download/v1.6.4/php_pdo_clickhouse-v1.6.4-src.tgz
+tar xzf php_pdo_clickhouse-v1.6.4-src.tgz
+cd pdo_clickhouse-1.6.4
 phpize
 ./configure --enable-pdo-clickhouse
 make
@@ -85,5 +96,5 @@ in the application's environment.
 
 ## Build the development version
 
-The examples in the [main README](README.md) work on the published packages.
-To try the 1.6.4 streaming and insert APIs, [build both drivers from this checkout](CONTRIBUTING.md#build-and-test-the-drivers).
+Follow the [build and test instructions](CONTRIBUTING.md#build-and-test-the-drivers)
+to run both drivers from this checkout.
