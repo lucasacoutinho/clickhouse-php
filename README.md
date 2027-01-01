@@ -3,10 +3,10 @@
 [![CI](https://github.com/lucasacoutinho/clickhouse-php/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lucasacoutinho/clickhouse-php/actions/workflows/ci.yml)
 
 The `clickhouse` extension wraps [clickhouse-cpp](https://github.com/ClickHouse/clickhouse-cpp),
-ClickHouse's native TCP client. The PDO driver and Laravel connection use
-the same extension.
+ClickHouse's native TCP client. The PDO driver, Doctrine DBAL driver, and
+Laravel connection use the same extension.
 
-[Install](INSTALL.md) · [Native client](native/ext-clickhouse/README.md) · [PDO](native/ext-clickhouse-pdo/README.md) · [Laravel](packages/laravel/laravel-clickhouse/README.md)
+[Install](INSTALL.md) · [Native client](native/ext-clickhouse/README.md) · [PDO](native/ext-clickhouse-pdo/README.md) · [Doctrine DBAL](packages/doctrine/clickhouse-dbal/README.md) · [Laravel](packages/laravel/laravel-clickhouse/README.md)
 
 The examples connect to `127.0.0.1:9000` and need no sample tables.
 
@@ -50,6 +50,42 @@ echo $stmt->fetchColumn(); // 950
 See the [PDO guide](native/ext-clickhouse-pdo/README.md) for connection
 options, result limits, and TLS.
 
+## Doctrine DBAL
+
+Use `ClickHouse\DBAL\Driver` with Doctrine DBAL 4 on PHP 8.2 or newer, either
+standalone or in Symfony through `doctrine/doctrine-bundle`. Query the system
+catalog with the DBAL query builder and a bound parameter.
+
+```php
+use ClickHouse\DBAL\Driver;
+use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\ParameterType;
+
+$connection = DriverManager::getConnection([
+	'driverClass' => Driver::class,
+	'host' => '127.0.0.1',
+	'port' => 9000,
+	'dbname' => 'default',
+	'user' => 'default',
+	'password' => '',
+]);
+
+$functions = $connection->createQueryBuilder()
+	->select('name')
+	->from('system.functions')
+	->where('is_aggregate = :aggregate')
+	->andWhere('name LIKE :prefix')
+	->setParameter('aggregate', 1, ParameterType::INTEGER)
+	->setParameter('prefix', 'quantile%')
+	->orderBy('name')
+	->fetchFirstColumn();
+```
+
+The [Doctrine DBAL guide](packages/doctrine/clickhouse-dbal/README.md) covers
+Symfony DBAL and ORM configuration, `ClickHouseQueryBuilder`, schema
+management, all 39 ClickHouse types, streaming cursors, native block inserts,
+and cluster failover.
+
 ## Laravel
 
 Install both extensions, then add the driver to a Laravel 12 or 13 application.
@@ -77,4 +113,4 @@ The [Laravel guide](packages/laravel/laravel-clickhouse/README.md) covers
 
 ---
 
-[Build and test locally](CONTRIBUTING.md) · [Benchmarks](packages/laravel/laravel-clickhouse/benchmarks/README.md) · [Releases](RELEASING.md) · [MIT license](LICENSE)
+[Build and test locally](CONTRIBUTING.md) · [DBAL benchmarks](packages/doctrine/clickhouse-dbal/benchmarks/README.md) · [Laravel benchmarks](packages/laravel/laravel-clickhouse/benchmarks/README.md) · [Releases](RELEASING.md) · [MIT license](LICENSE)

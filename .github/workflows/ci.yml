@@ -25,7 +25,7 @@ jobs:
         run: |
           python3 tools/distribute.py
           python3 tools/test-distribution.py
-          for manifest in native/*/composer.json packages/laravel/*/composer.json; do
+          for manifest in native/*/composer.json packages/laravel/*/composer.json packages/doctrine/*/composer.json; do
             composer validate --strict "$manifest"
           done
 
@@ -65,6 +65,43 @@ jobs:
 
       - name: Run PHPStan and Psalm
         run: composer analyse
+
+  quality-dbal:
+    name: Code quality (DBAL)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: packages/doctrine/clickhouse-dbal
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: Validate Composer metadata
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: >-
+          composer install
+          --no-interaction
+          --prefer-dist
+          --ignore-platform-req=ext-clickhouse
+          --ignore-platform-req=ext-pdo_clickhouse
+
+      - name: Check formatting
+        run: composer format:check
+
+      - name: Run PHPStan and Psalm
+        run: composer analyse
+
+      - name: Run DBAL unit tests
+        run: composer test:unit
 
   integration:
     name: PHP ${{ matrix.php }} ${{ matrix.phpts }} / ClickHouse ${{ matrix.clickhouse }} / Laravel ${{ matrix.laravel || 'N/A' }}
@@ -146,5 +183,14 @@ jobs:
           export PHP_INI_SCAN_DIR=":$GITHUB_WORKSPACE/native/modules.d"
           composer update --no-interaction --prefer-dist \
             --with "laravel/framework:$LARAVEL.*" --with "orchestra/testbench:$TESTBENCH.*"
+          composer test:unit
+          composer test:integration
+
+      - name: Test Doctrine DBAL with the local drivers
+        if: matrix.php != '7.4' && matrix.php != '8.0' && matrix.php != '8.1'
+        working-directory: packages/doctrine/clickhouse-dbal
+        run: |
+          export PHP_INI_SCAN_DIR=":$GITHUB_WORKSPACE/native/modules.d"
+          composer install --no-interaction --prefer-dist
           composer test:unit
           composer test:integration

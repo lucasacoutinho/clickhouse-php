@@ -1,0 +1,9 @@
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+
+    ClickHouse\DBAL\ClickHouseConnection: '@doctrine.dbal.clickhouse_connection'
+
+    ClickHouse\DBAL\Tests\Fixtures\Symfony\Service\EventAnalytics:
+        public: true

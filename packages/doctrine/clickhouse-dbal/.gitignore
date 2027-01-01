@@ -1,0 +1,11 @@
+/vendor/
+/dist/
+/benchmark-results/
+/composer.lock
+/.phpunit.cache/
+/phpunit.xml
+/.claude/
+/.idea/
+/.vscode/
+*.swp
+.DS_Store

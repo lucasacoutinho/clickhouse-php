@@ -9,10 +9,11 @@ updates one GitHub distribution repository.
 | `native` | [ext-clickhouse](https://github.com/lucasacoutinho/ext-clickhouse) | `php_clickhouse-vX.Y.Z-src.tgz` including the pinned C++ source, and native images |
 | `pdo` | [ext-clickhouse-pdo](https://github.com/lucasacoutinho/ext-clickhouse-pdo) | `php_pdo_clickhouse-vX.Y.Z-src.tgz` and PDO images built with the matching native tag |
 | `laravel` | [clickhouse-laravel](https://github.com/lucasacoutinho/clickhouse-laravel) | `clickhouse-laravel-vX.Y.Z.zip` and its SHA-256 checksum |
+| `dbal` | [clickhouse-dbal](https://github.com/lucasacoutinho/clickhouse-dbal) | `clickhouse-dbal-vX.Y.Z.zip` and its SHA-256 checksum |
 
 [Packagist](https://packagist.org/about) reads a root `composer.json` and
 the Git tags for that package. Keep the existing Packagist connections to
-the three mirrors. Each extension's release workflow attaches its own
+the four mirrors. Each extension's release workflow attaches its own
 [PIE source archive](https://github.com/php/pie/blob/1.7.x/docs/extension-maintainers.md)
 to the corresponding GitHub release. PIE looks up the full tag, including the
 leading `v`, in the archive name.
@@ -25,14 +26,14 @@ leading `v`, in the archive name.
    `refs/heads/history/*` and tags under `refs/tags/history/*`.
    A backup made with `git bundle create ../clickhouse-php.bundle --branches --tags`
    includes these refs. Git submodules retain their own repositories.
-2. Keep Actions enabled in the three distribution repositories. Reserve
+2. Keep Actions enabled in the four distribution repositories. Reserve
    writes to their `main` branches and version tags for this publisher.
    They must accept fast-forward updates and tag creation by the publishing
    identity. Make changes in this source repository, including edits to
    the release workflows stored inside each package.
 3. Create a GitHub Actions environment named `distribution` restricted to
    `main`. Store a fine-grained token as `DISTRIBUTION_TOKEN` there. Scope
-   it to the three destination repositories with **Contents** and
+   it to the four destination repositories with **Contents** and
    **Workflows** write access for [Git ref updates](https://docs.github.com/en/rest/git/refs)
    that include workflow files. The source repository's
    [built-in token](https://docs.github.com/en/actions/concepts/security/github_token)
@@ -53,13 +54,14 @@ protocol, type, or TLS behavior. Use a major version for PHP API or ABI breaks.
 
 - Set both extension version macros in `php_clickhouse.h` and
   `php_pdo_clickhouse.h`. Update the matching extension requirements in
-  the PDO and Laravel manifests, the PDO Dockerfile's native tag and
-  the Laravel benchmark image. Composer derives package versions from tags.
-- Move the planned Laravel changes from `Unreleased` to a dated
+  the PDO, Laravel, and DBAL manifests, the PDO Dockerfile's native tag, and
+  the Laravel and DBAL benchmark images. Composer derives package versions from tags.
+- Move the planned Laravel and DBAL changes from `Unreleased` to a dated
   `## [X.Y.Z] - YYYY-MM-DD` section and update the comparison links in
-  [CHANGELOG.md](packages/laravel/laravel-clickhouse/CHANGELOG.md).
+  [clickhouse-laravel CHANGELOG.md](packages/laravel/laravel-clickhouse/CHANGELOG.md)
+  and [clickhouse-dbal CHANGELOG.md](packages/doctrine/clickhouse-dbal/CHANGELOG.md).
 - Merge the changes and wait for the source repository's CI to pass.
-  Use the same source commit for the three releases.
+  Use the same source commit for the four releases.
 
 Preview the candidate locally from a full clone. The second command reads
 the public destination refs. Neither command pushes anything.
@@ -82,17 +84,21 @@ Leave the push checkbox clear for a preview. Enable it for a release.
 3. Publish `laravel`. Its release workflow tests the two exact extension
    tags before uploading the ZIP and checksum. Verify
    [Packagist](https://packagist.org/packages/lucasacoutinho/clickhouse-laravel).
+4. Publish `dbal`. Its release workflow tests the two exact extension
+   tags before uploading the ZIP and checksum. Verify
+   [Packagist](https://packagist.org/packages/lucasacoutinho/clickhouse-dbal).
 
 The publisher verifies the selected source commit against `origin/main`
 and checks the version and package names. Publishing PDO requires the
-matching native tag. Laravel requires both matching tags and the dated
-changelog. Artifact builds run asynchronously in each mirror.
+matching native tag. Publishing Laravel or DBAL requires both matching
+extension tags and a dated changelog. Artifact builds run asynchronously in
+each mirror.
 
 ## History and recovery
 
-The publisher starts from the selected package's original head and
-replays only changes to that directory on the first-parent history since
-`1143a1e`. Each output commit records its source in `Monorepo-Commit`.
+The publisher starts from the selected package's original head (or creates a
+root history for packages added after `1143a1e`, such as `dbal`) and replays
+only changes to that directory on the first-parent history since `1143a1e`. Each output commit records its source in `Monorepo-Commit`.
 It retains the original author and timestamp. A change outside the
 directory leaves the package commit unchanged.
 

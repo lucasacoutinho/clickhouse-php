@@ -1,0 +1,35 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.81.5
+    cpuset: "${BENCHMARK_SERVER_CPUS:-}"
+    environment:
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CLICKHOUSE_PASSWORD: ""
+    volumes:
+      - ./clickhouse-users.xml:/etc/clickhouse-server/users.d/benchmark.xml:ro
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  benchmark:
+    image: ${BENCHMARK_IMAGE:-clickhouse-dbal-benchmark:local}
+    cpuset: "${BENCHMARK_CLIENT_CPUS:-}"
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile
+      args:
+        BENCHMARK_BASE_IMAGE: ${BENCHMARK_BASE_IMAGE:-ghcr.io/lucasacoutinho/ext-clickhouse-pdo:php8.5-v1.6.4}
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      BENCHMARK_CLICKHOUSE_HOST: clickhouse
+      BENCHMARK_CLICKHOUSE_HTTP_PORT: 8123
+      BENCHMARK_CLICKHOUSE_NATIVE_PORT: 9000
+      BENCHMARK_DATABASE: default
+      NATIVE_SOURCE_REF: ${NATIVE_SOURCE_REF:-working-tree}
+    volumes:
+      - ${BENCHMARK_RESULTS_DIR:-./benchmark-results}:/results
+    profiles: [benchmark]

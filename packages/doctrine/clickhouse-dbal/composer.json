@@ -1,0 +1,96 @@
+{
+    "name": "lucasacoutinho/clickhouse-dbal",
+    "description": "ClickHouse driver for Doctrine DBAL 4 built on the native pdo_clickhouse extension.",
+    "type": "library",
+    "license": "MIT",
+    "homepage": "https://github.com/lucasacoutinho/clickhouse-php/tree/main/packages/doctrine/clickhouse-dbal",
+    "keywords": ["clickhouse", "doctrine", "dbal", "database", "analytics", "pdo", "native"],
+    "authors": [
+        {
+            "name": "Lucas Coutinho",
+            "homepage": "https://github.com/lucasacoutinho",
+            "role": "Maintainer"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "ext-clickhouse": "~1.6.4",
+        "ext-filter": "*",
+        "ext-pdo": "*",
+        "ext-pdo_clickhouse": "~1.6.4",
+        "doctrine/dbal": "^4.0"
+    },
+    "require-dev": {
+        "doctrine/doctrine-bundle": "^2.13|^3.0",
+        "doctrine/orm": "^3.0",
+        "laravel/pint": "^1.13",
+        "phpstan/phpstan": "^1.12|^2.0",
+        "phpunit/phpunit": "^11.5.50|^12.5.8|^13.0",
+        "psalm/phar": "^7.59.1",
+        "symfony/cache": "^7.0|^8.0",
+        "symfony/framework-bundle": "^7.0|^8.0",
+        "symfony/yaml": "^7.0|^8.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "ClickHouse\\DBAL\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "ClickHouse\\DBAL\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "test:unit": "phpunit --testsuite Unit",
+        "test:integration": "phpunit --testsuite Integration",
+        "analyse": [
+            "@analyse:phpstan",
+            "@analyse:psalm"
+        ],
+        "analyse:phpstan": "phpstan analyse --memory-limit=1G",
+        "analyse:psalm": "psalm.phar --no-cache",
+        "format": "pint",
+        "format:check": "pint --test",
+        "check": [
+            "@format:check",
+            "@analyse",
+            "@test:unit"
+        ]
+    },
+    "support": {
+        "issues": "https://github.com/lucasacoutinho/clickhouse-php/issues",
+        "source": "https://github.com/lucasacoutinho/clickhouse-dbal"
+    },
+    "archive": {
+        "name": "clickhouse-dbal",
+        "exclude": [
+            "/.github",
+            "/benchmarks",
+            "/tests",
+            "/.claude",
+            "/.dockerignore",
+            "/.editorconfig",
+            "/.gitattributes",
+            "/.gitignore",
+            "/.phpunit.cache",
+            "/benchmark-results",
+            "/CLAUDE.md",
+            "/CONTRIBUTING.md",
+            "/composer.lock",
+            "/dist",
+            "/phpstan.neon.dist",
+            "/phpunit.xml.dist",
+            "/pint.json",
+            "/psalm.xml",
+            "/RELEASING.md",
+            "/vendor"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "prefer-stable": true,
+    "minimum-stability": "stable"
+}

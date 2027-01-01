@@ -7,7 +7,7 @@ on:
         description: Distribution target
         type: choice
         required: true
-        options: [native, pdo, laravel]
+        options: [native, pdo, laravel, dbal]
       version:
         description: Stable version without the v prefix
         type: string

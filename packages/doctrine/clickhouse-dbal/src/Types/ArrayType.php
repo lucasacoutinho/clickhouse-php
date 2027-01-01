@@ -1,0 +1,91 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ClickHouse\DBAL\Types;
+
+use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Types\ConversionException;
+use Doctrine\DBAL\Types\Exception\InvalidType;
+use Doctrine\DBAL\Types\Type;
+use InvalidArgumentException;
+use JsonException;
+
+use function array_is_list;
+use function is_array;
+use function is_string;
+use function json_decode;
+use function json_encode;
+use function sprintf;
+
+final class ArrayType extends Type
+{
+    /**
+     * @param  array<string, mixed>  $column
+     */
+    public function getSQLDeclaration(array $column, AbstractPlatform $platform): string
+    {
+        $subtype = $column['subtype'] ?? $column['element_type'] ?? 'String';
+
+        if (! is_string($subtype)) {
+            throw new InvalidArgumentException('Array subtype must be a string.');
+        }
+
+        $subtype = ClickHouseTypeSupport::safeTypeExpression($subtype, 'Array subtype');
+
+        return sprintf('Array(%s)', $subtype);
+    }
+
+    /** @return array<int, string> */
+    public function getMappedDatabaseTypes(AbstractPlatform $platform): array
+    {
+        return ClickHouseTypeSupport::isClickHousePlatform($platform) ? ['array'] : [];
+    }
+
+    /** @return array<array-key, mixed>|null */
+    public function convertToPHPValue(mixed $value, AbstractPlatform $platform): ?array
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (is_array($value)) {
+            return $value;
+        }
+
+        if (! is_string($value)) {
+            throw InvalidType::new($value, self::class, ['null', 'array', 'string']);
+        }
+
+        try {
+            $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new ConversionException(sprintf('Could not decode Array value "%s".', $value), 0, $exception);
+        }
+
+        if (! is_array($decoded)) {
+            throw new ConversionException('Array value must decode to a JSON array.');
+        }
+
+        return $decoded;
+    }
+
+    public function convertToDatabaseValue(mixed $value, AbstractPlatform $platform): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (! is_array($value) || ! array_is_list($value)) {
+            throw new ConversionException('Array value must be a list.');
+        }
+
+        try {
+            $encoded = json_encode($value, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new ConversionException('Could not encode Array value.', 0, $exception);
+        }
+
+        return $encoded;
+    }
+}

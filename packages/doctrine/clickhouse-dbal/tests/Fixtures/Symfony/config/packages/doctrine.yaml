@@ -1,0 +1,37 @@
+doctrine:
+    dbal:
+        default_connection: clickhouse
+        types:
+            clickhouse_uint64: ClickHouse\DBAL\Types\UInt64Type
+            clickhouse_datetime64: ClickHouse\DBAL\Types\DateTime64Type
+            clickhouse_uuid: ClickHouse\DBAL\Types\UuidType
+            clickhouse_json: ClickHouse\DBAL\Types\JsonType
+            clickhouse_point: ClickHouse\DBAL\Types\PointType
+            datetime_immutable: ClickHouse\DBAL\Types\ClickHouseDateTimeImmutableType
+        connections:
+            clickhouse:
+                driver_class: ClickHouse\DBAL\Driver
+                wrapper_class: ClickHouse\DBAL\ClickHouseConnection
+                host: '%env(CLICKHOUSE_HOST)%'
+                port: '%env(int:CLICKHOUSE_PORT)%'
+                dbname: '%env(CLICKHOUSE_DATABASE)%'
+                user: '%env(CLICKHOUSE_USERNAME)%'
+                password: '%env(CLICKHOUSE_PASSWORD)%'
+                options:
+                    compression: lz4
+                    timeout: 5
+                    transactions: passthrough
+                    settings:
+                        max_threads: 4
+                        async_insert: 1
+                        wait_for_async_insert: 1
+    orm:
+        default_entity_manager: clickhouse
+        entity_managers:
+            clickhouse:
+                connection: clickhouse
+                mappings:
+                    ClickHouse:
+                        type: attribute
+                        dir: '%clickhouse_fixture_dir%/Entity'
+                        prefix: 'ClickHouse\DBAL\Tests\Fixtures\Symfony\Entity'

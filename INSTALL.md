@@ -3,7 +3,7 @@
 Use the [PHP image](#use-the-php-image) to try the drivers in Docker.
 For an existing PHP installation, use [PIE](#install-with-pie) or
 [build the extensions](#build-the-extensions).
-Laravel needs both `clickhouse` and `pdo_clickhouse`.
+Doctrine DBAL and Laravel need both `clickhouse` and `pdo_clickhouse`.
 
 ## Install with PIE
 

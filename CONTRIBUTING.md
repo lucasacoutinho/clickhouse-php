@@ -47,6 +47,20 @@ composer test:integration
 The [Laravel contributor guide](packages/laravel/laravel-clickhouse/CONTRIBUTING.md)
 covers formatting, static analysis, and connection settings.
 
+## Test Doctrine DBAL
+
+Run these commands in the same shell, starting at the root of the build clone.
+
+```bash
+cd packages/doctrine/clickhouse-dbal
+composer install
+composer check
+composer test:integration
+```
+
+The [Doctrine DBAL contributor guide](packages/doctrine/clickhouse-dbal/CONTRIBUTING.md)
+covers formatting, static analysis, and connection settings.
+
 ## Look up a change before the repository merge
 
 Use `git log --follow` to trace a file across its directory move. The original

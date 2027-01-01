@@ -1,0 +1,27 @@
+{
+    "name": "lucasacoutinho/clickhouse-dbal-native-benchmark",
+    "description": "Isolated benchmark fixture for lucasacoutinho/clickhouse-dbal",
+    "type": "project",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "/package",
+            "options": {
+                "symlink": false,
+                "versions": {
+                    "lucasacoutinho/clickhouse-dbal": "dev-main"
+                }
+            }
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "lucasacoutinho/clickhouse-dbal": "*@dev"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

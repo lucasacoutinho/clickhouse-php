@@ -1,0 +1,13 @@
+{
+    "name": "lucasacoutinho/clickhouse-dbal-fod-benchmark",
+    "description": "Isolated benchmark fixture for friendsofdoctrine/dbal-clickhouse",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5",
+        "friendsofdoctrine/dbal-clickhouse": "^3.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
