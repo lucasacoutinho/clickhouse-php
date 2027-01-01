@@ -6,13 +6,19 @@ Use Doctrine DBAL 4 with ClickHouse over native TCP. The driver wraps
 types, single-block streaming cursors, native binary block inserts, and cluster
 failover.
 
-[Run your first query](#run-your-first-query) · [Symfony](#symfony) · [Doctrine ORM in Symfony](#doctrine-orm-in-symfony) · [Query builder](#query-builder) · [Configuration](#configuration) · [Streaming and inserts](#streaming-and-inserts) · [Schema management](#schema-management) · [Custom types](#custom-types)
+[Run your first query](#run-your-first-query) · [Symfony](#symfony) · [Doctrine ORM in Symfony](#doctrine-orm-in-symfony) · [Query builder](#query-builder) · [Configuration](#configuration) · [Streaming and inserts](#streaming-and-inserts) · [Schema management](#schema-management) · [Custom types](#custom-types) · [Packagist](https://packagist.org/packages/lucasacoutinho/clickhouse-dbal)
 
 ## Run your first query
 
-[Install both PHP extensions](../../../INSTALL.md), then connect through
-`DriverManager::getConnection()`. This query works on an empty server on
-`127.0.0.1:9000`.
+[Install both PHP extensions](https://github.com/lucasacoutinho/clickhouse-php/blob/main/INSTALL.md),
+then install the package with Composer.
+
+```bash
+composer require lucasacoutinho/clickhouse-dbal
+```
+
+Connect through `DriverManager::getConnection()`. This query works on an empty
+server on `127.0.0.1:9000`.
 
 ```php
 use ClickHouse\DBAL\ClickHouseConnection;

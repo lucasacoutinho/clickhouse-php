@@ -52,9 +52,14 @@ options, result limits, and TLS.
 
 ## Doctrine DBAL
 
-Use `ClickHouse\DBAL\Driver` with Doctrine DBAL 4 on PHP 8.2 or newer, either
-standalone or in Symfony through `doctrine/doctrine-bundle`. Query the system
-catalog with the DBAL query builder and a bound parameter.
+Install both extensions, then add the Doctrine DBAL 4 driver to a standalone
+PHP 8.2+ project or a Symfony application with `doctrine/doctrine-bundle`.
+
+```bash
+composer require lucasacoutinho/clickhouse-dbal
+```
+
+Query the system catalog with the DBAL query builder and a bound parameter.
 
 ```php
 use ClickHouse\DBAL\Driver;

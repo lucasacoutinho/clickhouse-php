@@ -1,10 +1,10 @@
 {
     "name": "lucasacoutinho/clickhouse-dbal",
-    "description": "ClickHouse driver for Doctrine DBAL 4 built on the native pdo_clickhouse extension.",
+    "description": "ClickHouse driver for Doctrine DBAL 4 and Symfony with PREWHERE, FINAL, streaming cursors, native block inserts, and all 39 ClickHouse types.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/lucasacoutinho/clickhouse-php/tree/main/packages/doctrine/clickhouse-dbal",
-    "keywords": ["clickhouse", "doctrine", "dbal", "database", "analytics", "pdo", "native"],
+    "keywords": ["clickhouse", "doctrine", "dbal", "orm", "symfony", "database", "analytics", "pdo", "native"],
     "authors": [
         {
             "name": "Lucas Coutinho",

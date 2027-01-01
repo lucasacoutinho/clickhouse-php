@@ -7,7 +7,7 @@ Doctrine DBAL and Laravel need both `clickhouse` and `pdo_clickhouse`.
 
 ## Install with PIE
 
-Install the native extension first. Run the second command for PDO or Laravel.
+Install the native extension first. Run the second command for PDO, Doctrine DBAL, or Laravel.
 
 ```bash
 pie install lucasacoutinho/ext-clickhouse:1.6.4
@@ -55,7 +55,7 @@ make install
 cd ..
 ```
 
-For PDO or Laravel, build the PDO driver next. It uses the headers installed
+For PDO, Doctrine DBAL, or Laravel, build the PDO driver next. It uses the headers installed
 in the previous step.
 
 ```bash
@@ -79,6 +79,17 @@ extension=pdo_clickhouse
 
 Check each module with `php --ri clickhouse` or `php --ri pdo_clickhouse`.
 Restart any long-running PHP workers that need the new modules.
+
+## Add Doctrine DBAL
+
+In a PHP 8.2 or newer project, install the Doctrine DBAL 4 driver with Composer.
+
+```bash
+composer require lucasacoutinho/clickhouse-dbal
+```
+
+See the [Doctrine DBAL configuration guide](packages/doctrine/clickhouse-dbal/README.md#configuration)
+for standalone connections, Symfony DoctrineBundle setup, and Doctrine ORM.
 
 ## Add Laravel
 
